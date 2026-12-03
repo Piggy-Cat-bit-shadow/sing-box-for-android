@@ -59,6 +59,13 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             Settings.dataStore.initialize()
             withContext(Dispatchers.IO) {
                 Settings.rebuildServiceMode()
+                if (Settings.autoRedirect) {
+                    // The process may have been alive long enough for the launch-time answer to be
+                    // stale (root granted or revoked since). Refresh it now: the TUN construction
+                    // that follows reads the cached value and never waits, and this probe makes the
+                    // NEXT construction read the current one.
+                    requestRootProbe()
+                }
             }
             val intent = Intent(Application.application, Settings.serviceClass())
             ContextCompat.startForegroundService(Application.application, intent)

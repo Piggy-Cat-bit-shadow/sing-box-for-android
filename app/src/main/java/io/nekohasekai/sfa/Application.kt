@@ -19,6 +19,7 @@ import io.nekohasekai.sfa.bg.CrashReportManager
 import io.nekohasekai.sfa.bg.OOMReportManager
 import io.nekohasekai.sfa.bg.PowerReportManager
 import io.nekohasekai.sfa.bg.UpdateProfileWork
+import io.nekohasekai.sfa.bg.requestRootProbe
 import io.nekohasekai.sfa.compose.screen.tools.TaildropFiles
 import io.nekohasekai.sfa.constant.Bugs
 import io.nekohasekai.sfa.database.Settings
@@ -65,6 +66,13 @@ class Application : Application() {
         @Suppress("OPT_IN_USAGE")
         GlobalScope.launch(Dispatchers.IO) {
             Settings.dataStore.initialize()
+            // Auto-redirect is a root-only path and the TUN constructor no longer waits for the
+            // probe that decides it. Warm the answer with the process so a cold start has one
+            // before the user connects; a connect that still races this probe falls back to the
+            // process-internal redirect and the next Box start reads the fresh answer.
+            if (Settings.autoRedirect) {
+                requestRootProbe()
+            }
             HookStatusClient.register(this@Application)
             PrivilegeSettingsClient.register(this@Application)
             runCatching {

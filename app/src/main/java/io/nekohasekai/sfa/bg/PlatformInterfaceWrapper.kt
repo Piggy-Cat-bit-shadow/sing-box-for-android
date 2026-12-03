@@ -8,6 +8,7 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.system.OsConstants
 import android.util.Log
@@ -33,7 +34,10 @@ import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.constant.Action
 import io.nekohasekai.sfa.ktx.toList
 import io.nekohasekai.sfa.ktx.toStringIterator
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.Inet6Address
@@ -41,12 +45,52 @@ import java.net.InetSocketAddress
 import java.net.InterfaceAddress
 import java.net.NetworkInterface
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import io.nekohasekai.libbox.NeighborEntry as LibboxNeighborEntry
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 
 private var neighborCallback: INeighborTableCallback.Stub? = null
+
+private const val TAG = "PlatformInterfaceWrapper"
+
+// The TUN constructor asks for the auto-redirect capability synchronously and must never wait for a
+// root probe; see usePlatformAutoRedirect below. The cached answer is re-checked at this interval so
+// a grant or a revocation that happens while the process is alive is picked up without an app
+// restart.
+private const val ROOT_PROBE_RETRY_INTERVAL_MS = 30_000L
+
+private val rootProbeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private val rootProbePending = AtomicBoolean(false)
+private val rootProbeCompletedAt = AtomicLong(-1L)
+
+/**
+ * Starts one asynchronous root probe, if none is running.
+ *
+ * The caller never waits. [RootClient.checkRootAvailable] publishes its answer into
+ * [RootClient.rootAvailable], the cache [usePlatformAutoRedirect] reads; a failure is logged here
+ * and leaves the cache unknown, so the next probe (or an explicit settings check) retries.
+ */
+internal fun requestRootProbe() {
+    if (!rootProbePending.compareAndSet(false, true)) return
+    rootProbeScope.launch {
+        try {
+            RootClient.checkRootAvailable()
+        } catch (e: Exception) {
+            Log.w(TAG, "root probe failed", e)
+        } finally {
+            rootProbeCompletedAt.set(SystemClock.elapsedRealtime())
+            rootProbePending.set(false)
+        }
+    }
+}
+
+private fun isRootProbeRetryDue(): Boolean {
+    val completedAt = rootProbeCompletedAt.get()
+    return completedAt < 0 || SystemClock.elapsedRealtime() - completedAt >= ROOT_PROBE_RETRY_INTERVAL_MS
+}
 
 interface PlatformInterfaceWrapper : PlatformInterface {
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
@@ -324,8 +368,19 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         return RootBridgeSessionWrapper(session)
     }
 
-    override fun usePlatformAutoRedirect(): Boolean = RootClient.rootAvailable.value ?: runBlocking(Dispatchers.IO) {
-        RootClient.checkRootAvailable()
+    override fun usePlatformAutoRedirect(): Boolean {
+        // The core calls this from the TUN constructor, so it must never wait for a root probe. It
+        // used to run the probe inline with runBlocking: a cold start paid the su round trip before
+        // the TUN existed, and a device without root paid it only to fall back. Read the cache
+        // RootClient fills asynchronously instead; an unknown or stale answer is "no platform path"
+        // for THIS construction, and the background probe makes the next TUN rebuild read the
+        // fresh one. Auto-redirect is only configured after the settings screen verified root, so
+        // the warm cache covers the normal cold start.
+        val cached = RootClient.rootAvailable.value
+        if (isRootProbeRetryDue()) {
+            requestRootProbe()
+        }
+        return cached ?: false
     }
 
     override fun createAutoRedirect(options: ByteArray?, handler: AutoRedirectHandler?): AutoRedirectSession {
