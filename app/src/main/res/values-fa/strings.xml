@@ -198,6 +198,7 @@
     <string name="service">سرویس</string>
     <string name="core">هسته</string>
     <string name="core_version_title">نسخه هسته</string>
+    <string name="core_revision">بازبینی هسته: %1$s</string>
     <string name="core_data_size">اندازه داده</string>
     <string name="about">درباره</string>
     <string name="source_code">کد منبع</string>
@@ -581,10 +582,10 @@
     <string name="oom_report_description">هنگامی که محدودیت حافظه فعال است، در صورت تجاوز حافظه سرویس از حد مجاز، گزارشی دریافت خواهید کرد. همچنین می‌توانید جمع‌آوری گزارش را به صورت دستی فعال کنید.</string>
     <string name="oom_report_fetch">دریافت گزارش حافظه</string>
     <string name="oom_report_enable_memory_limit">فعال‌سازی محدودیت حافظه</string>
-    <string name="oom_report_enable_memory_limit_description">یک محدودیت نرم حافظه برای سرویس تعیین کنید. سرویس چندین فرآیند را انجام خواهد داد تا سعی کند در محدوده این محدودیت حافظه باقی بماند.</string>
+    <string name="oom_report_enable_memory_limit_description">یک محدودیت نرم حافظه برای سرویس تعیین کنید. این گزینه به‌طور پیش‌فرض فعال است: تا زمانی که فعال باشد، سرویس حافظه‌های نهان (کش) و حافظه قابل بازگردانی زمان اجرا را آزاد می‌کند و اگر همچنان از حد مجاز بیشتر بماند، یک گزارش تشخیصی نگه می‌دارد.</string>
     <string name="oom_report_memory_limit">محدودیت حافظه</string>
     <string name="oom_report_kill_connections">قطع اتصالات</string>
-    <string name="oom_report_kill_connections_description">هنگام تجاوز حافظه سرویس از حد مجاز، تمام اتصالات را برای آزادسازی حافظه قطع کنید.</string>
+    <string name="oom_report_kill_connections_description">وقتی فعال باشد، اتصالات تنها در صورتی قطع می‌شوند که سرویس پس از آزادسازی‌های کم‌هزینه هنوز نیاز به آزادسازی حافظه داشته باشد. وقتی غیرفعال باشد، فقط کش‌ها و حافظه قابل بازگردانی آزاد می‌شوند و اتصالات فعال و حافظه‌ای که در اختیار دارند حفظ می‌شود.</string>
 
     <!-- Power Report -->
     <string name="power_report">گزارش مصرف انرژی</string>

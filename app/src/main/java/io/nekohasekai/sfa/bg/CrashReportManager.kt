@@ -87,6 +87,10 @@ object CrashReportManager {
                     put("coreVersion", Libbox.version())
                     put("goVersion", Libbox.goVersion())
                 }
+                // The kernel revision the client recorded at build time. `coreVersion` above is what
+                // the kernel stamped into the binary; this is the commit the AAR was built from, so a
+                // crash report can be tied to a kernel source revision without a symbol lookup.
+                put("coreCommit", BuildConfig.CORE_COMMIT_FULL)
             }
             File(workingDir, PENDING_JVM_METADATA_FILE_NAME).writeText(metadata.toString())
         } catch (_: Throwable) {

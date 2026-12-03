@@ -198,6 +198,7 @@
     <string name="service">Service</string>
     <string name="core">Core</string>
     <string name="core_version_title">Core Version</string>
+    <string name="core_revision">Core revision: %1$s</string>
     <string name="core_data_size">Data Size</string>
     <string name="about">About</string>
     <string name="source_code">Source Code</string>
@@ -614,10 +615,10 @@
     <string name="oom_report_description">When memory limit is enabled, you will receive a report if the service memory exceeds the limit. You can also manually trigger report collection.</string>
     <string name="oom_report_fetch">Fetch Memory Report</string>
     <string name="oom_report_enable_memory_limit">Enable Memory Limit</string>
-    <string name="oom_report_enable_memory_limit_description">Provide a soft memory limit for the service. The service will perform multiple processes to try to stay within this memory limit.</string>
+    <string name="oom_report_enable_memory_limit_description">Provide a soft memory limit for the service. It is on by default: while it is on, the service trims caches and returns reclaimable runtime memory, and keeps a diagnostic memory report for when it stays above the limit.</string>
     <string name="oom_report_memory_limit">Memory Limit</string>
     <string name="oom_report_kill_connections">Kill Connections</string>
-    <string name="oom_report_kill_connections_description">Kill all connections to free memory when the service memory exceeds the limit.</string>
+    <string name="oom_report_kill_connections_description">When on, connections are terminated only if the service still has to free memory after cheaper reclaim. When off, caches and returnable runtime memory are reclaimed and active connections, together with the memory they hold, are kept.</string>
 
     <!-- Power Report -->
     <string name="power_report">Power Report</string>

@@ -198,6 +198,7 @@
     <string name="service">Служба</string>
     <string name="core">Ядро</string>
     <string name="core_version_title">Версия ядра</string>
+    <string name="core_revision">Ревизия ядра: %1$s</string>
     <string name="core_data_size">Размер данных</string>
     <string name="about">О приложении</string>
     <string name="source_code">Исходный код</string>
@@ -587,10 +588,10 @@
     <string name="oom_report_description">При включённом ограничении памяти вы получите отчёт, если память сервиса превысит лимит. Вы также можете вручную запросить сбор отчёта.</string>
     <string name="oom_report_fetch">Получить отчёт о памяти</string>
     <string name="oom_report_enable_memory_limit">Включить ограничение памяти</string>
-    <string name="oom_report_enable_memory_limit_description">Задайте мягкое ограничение памяти для сервиса. Сервис будет выполнять различные процессы, чтобы оставаться в пределах этого ограничения.</string>
+    <string name="oom_report_enable_memory_limit_description">Задайте мягкое ограничение памяти для сервиса. Оно включено по умолчанию: пока ограничение действует, сервис освобождает кэши и возвращаемую память среды выполнения, а если память всё равно превышает лимит, сохраняет диагностический отчёт.</string>
     <string name="oom_report_memory_limit">Ограничение памяти</string>
     <string name="oom_report_kill_connections">Завершить соединения</string>
-    <string name="oom_report_kill_connections_description">Завершить все соединения для освобождения памяти при превышении лимита памяти сервиса.</string>
+    <string name="oom_report_kill_connections_description">Если включено, соединения завершаются только тогда, когда после дешёвого освобождения памяти сервису всё ещё нужно освободить память. Если выключено, освобождаются только кэши и возвращаемая память среды выполнения, а активные соединения и занимаемая ими память сохраняются.</string>
 
     <!-- Power Report -->
     <string name="power_report">Отчёт об энергопотреблении</string>

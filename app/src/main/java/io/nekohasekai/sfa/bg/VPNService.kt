@@ -28,6 +28,14 @@ class VPNService :
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = service.onStartCommand()
 
+    // Android delivers the memory-pressure callback to the running Service (ComponentCallbacks2),
+    // so no registerComponentCallbacks is needed. The level is forwarded verbatim; onLowMemory is
+    // deliberately NOT mapped here because the core must not be handed a level it did not receive.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        service.onTrimMemory(level)
+    }
+
     override fun onBind(intent: Intent): IBinder {
         val binder = super.onBind(intent)
         if (binder != null) {

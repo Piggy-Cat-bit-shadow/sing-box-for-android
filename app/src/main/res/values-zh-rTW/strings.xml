@@ -198,6 +198,7 @@
     <string name="service">服務</string>
     <string name="core">核心</string>
     <string name="core_version_title">核心版本</string>
+    <string name="core_revision">內核修訂：%1$s</string>
     <string name="core_data_size">資料大小</string>
     <string name="about">關於</string>
     <string name="source_code">原始碼</string>
@@ -585,10 +586,10 @@
     <string name="oom_report_description">啟用記憶體限制後，當服務記憶體超出限制時，您將會收到報告。您也可以手動觸發收集報告。</string>
     <string name="oom_report_fetch">取得記憶體報告</string>
     <string name="oom_report_enable_memory_limit">啟用記憶體限制</string>
-    <string name="oom_report_enable_memory_limit_description">為服務提供軟記憶體限制。服務將執行多個程序以嘗試保持在此記憶體限制範圍內。</string>
+    <string name="oom_report_enable_memory_limit_description">為服務提供軟記憶體限制。預設啟用：啟用期間，服務會回收快取並歸還可歸還的執行記憶體；若記憶體仍超出限制，則保留一份診斷用記憶體報告。</string>
     <string name="oom_report_memory_limit">記憶體限制</string>
     <string name="oom_report_kill_connections">終止連線</string>
-    <string name="oom_report_kill_connections_description">當服務記憶體超出限制時，終止所有連線以釋放記憶體。</string>
+    <string name="oom_report_kill_connections_description">開啟時，只有在回收快取等低成本手段之後仍需釋放記憶體，才會終止連線。關閉時，只回收快取與可歸還的執行記憶體，活躍連線及其占用的記憶體都會保留。</string>
 
     <!-- Power Report -->
     <string name="power_report">電源報告</string>

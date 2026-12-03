@@ -56,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
@@ -138,12 +139,25 @@ fun CoreSettingsScreen(navController: NavController) {
                             )
                         },
                         supportingContent = {
-                            Text(
-                                version,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
+                            Column {
+                                Text(
+                                    version,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                                // The revision the packaged AAR was built from. `Libbox.version()` above
+                                // is what the kernel stamped into the binary; this is the commit the
+                                // client recorded next to it, so a bug report can name both without a
+                                // rebuild. "unknown" is a local build without libbox.provenance.
+                                if (BuildConfig.CORE_COMMIT != "unknown") {
+                                    Text(
+                                        stringResource(R.string.core_revision, BuildConfig.CORE_COMMIT),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         },
                         leadingContent = {
                             Icon(
@@ -177,7 +191,17 @@ fun CoreSettingsScreen(navController: NavController) {
                                     )
                                 },
                                 onClick = {
-                                    clipboardText = version
+                                    // Copy the version AND the revision: a report that names only
+                                    // "0.1.60-<short>" cannot be tied to the commit the client
+                                    // recorded, and the two can differ (a rebuild of the same tag).
+                                    clipboardText = if (BuildConfig.CORE_COMMIT_FULL.isEmpty()) {
+                                        version
+                                    } else {
+                                        version + "\n" + context.getString(
+                                            R.string.core_revision,
+                                            BuildConfig.CORE_COMMIT_FULL,
+                                        )
+                                    }
                                     Toast.makeText(
                                         context,
                                         R.string.copied_to_clipboard,

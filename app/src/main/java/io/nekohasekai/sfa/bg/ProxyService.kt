@@ -11,6 +11,12 @@ class ProxyService :
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = service.onStartCommand()
 
+    // Same contract as VPNService: forward the platform's own level, never a derived one.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        service.onTrimMemory(level)
+    }
+
     override fun onBind(intent: Intent) = service.onBind()
 
     override fun onDestroy() = service.onDestroy()

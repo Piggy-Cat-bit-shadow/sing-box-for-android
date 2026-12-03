@@ -24,6 +24,7 @@ import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.PlatformEvents
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.sfa.Application
@@ -78,6 +79,14 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     private val binder = ServiceBinder(status)
     private val notification = ServiceNotification(status, service)
     private lateinit var commandServer: CommandServer
+
+    // The sink for platform facts (currently memory trims) that the core classifies. Held for the
+    // life of the service, exactly like `commandServer`, and created inside the server's lifetime:
+    // `NewPlatformEvents(server)` binds the server's StartedService (created with the server, not by
+    // start()), and a sink created at construction would be a fact-sink for a server that could
+    // still fail to start - a trim delivered into it would then be attributed to a service that
+    // never ran. Creating it after `start()` makes the sink's lifetime strictly narrower.
+    private lateinit var platformEvents: PlatformEvents
     private val idleModeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val idleModeUpdates = Channel<Boolean>(Channel.UNLIMITED)
 
@@ -117,6 +126,31 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         val commandServer = CommandServer(this, platformInterface)
         commandServer.start()
         this.commandServer = commandServer
+        // Created after start() so the sink lives strictly inside the server's lifetime. The call
+        // itself binds the server's StartedService, which NewCommandServer already created; what it
+        // must not do is exist for a server whose start() threw.
+        platformEvents = PlatformEvents(commandServer)
+    }
+
+    /**
+     * Reports an Android trim-memory callback to the core.
+     *
+     * The platform's own level is passed through **unchanged**. The shared policy classifies it, and
+     * a Kotlin-side mapping of `RUNNING_CRITICAL` to a destructive release would be a second
+     * decision that the user's Kill Connections setting could not reach - the core asks the started
+     * service whether that release is authorized, and downgrades the fact when it is not.
+     *
+     * `onTrimMemory` is delivered on the main thread; the core requires the fact off it, so it is
+     * reported from `idleModeScope` (the same background executor the pause/wake facts use).
+     */
+    internal fun onTrimMemory(level: Int) {
+        if (!::platformEvents.isInitialized) return
+        idleModeScope.launch {
+            // A callback can still arrive while the service is being torn down. Close() makes later
+            // facts no-ops, so this is a race to swallow rather than an error to surface.
+            runCatching { platformEvents.memoryTrim(level) }
+                .onFailure { Log.w(TAG, "android: memory trim: ${it.message}") }
+        }
     }
 
     private var lastProfileName = ""
@@ -317,6 +351,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     }
 
     private fun closeService() {
+        // Before the CommandServer: PlatformEvents.Close is idempotent, makes every later fact a
+        // no-op and waits for a target call already in flight, so no late trim can reach a service
+        // that is being closed. Every teardown path goes through here.
+        if (::platformEvents.isInitialized) {
+            platformEvents.close()
+        }
         runCatching {
             commandServer.closeService()
         }.onFailure {
@@ -390,6 +430,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     internal fun onBind(): IBinder = binder
 
     internal fun onDestroy() {
+        // Also covers a service destroyed without a stop/reload path (process teardown, crash
+        // handler). Close before the scope is cancelled so an in-flight fact can settle.
+        if (::platformEvents.isInitialized) {
+            platformEvents.close()
+        }
         idleModeUpdates.cancel()
         idleModeScope.cancel()
         binder.close()

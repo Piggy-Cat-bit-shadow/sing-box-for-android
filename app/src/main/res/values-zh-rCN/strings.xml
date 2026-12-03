@@ -198,6 +198,7 @@
     <string name="service">服务</string>
     <string name="core">核心</string>
     <string name="core_version_title">核心版本</string>
+    <string name="core_revision">内核修订：%1$s</string>
     <string name="core_data_size">数据大小</string>
     <string name="about">关于</string>
     <string name="source_code">源代码</string>
@@ -582,10 +583,10 @@
     <string name="oom_report_description">启用内存限制后，当服务内存超出限制时，您将会收到报告。您也可以手动触发收集报告。</string>
     <string name="oom_report_fetch">获取内存报告</string>
     <string name="oom_report_enable_memory_limit">启用内存限制</string>
-    <string name="oom_report_enable_memory_limit_description">为服务提供软内存限制。服务将执行多个进程以尝试保持在此内存限制范围内。</string>
+    <string name="oom_report_enable_memory_limit_description">为服务提供软内存限制。默认启用：启用期间，服务会回收缓存并归还可归还的运行内存；若内存仍超出限制，则保留一份诊断用内存报告。</string>
     <string name="oom_report_memory_limit">内存限制</string>
     <string name="oom_report_kill_connections">终止连接</string>
-    <string name="oom_report_kill_connections_description">当服务内存超出限制时，终止所有连接以释放内存。</string>
+    <string name="oom_report_kill_connections_description">开启时，只有在回收缓存等低成本手段之后仍需释放内存，才会终止连接。关闭时，只回收缓存与可归还的运行内存，活跃连接及其占用的内存都会保留。</string>
 
     <!-- Power Report -->
     <string name="power_report">电源报告</string>

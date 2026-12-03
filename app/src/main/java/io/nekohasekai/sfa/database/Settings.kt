@@ -107,7 +107,14 @@ object Settings {
     ) { false }
     var privilegeSettingsInterfacePrefix by dataStore.string(SettingsKey.PRIVILEGE_SETTINGS_INTERFACE_PREFIX) { "wlan" }
 
-    var oomKillerEnabled by dataStore.boolean(SettingsKey.OOM_KILLER_ENABLED) { false }
+    // Memory limit is ON for a new install; an existing user who saved OFF stays off, because
+    // `dataStore.boolean(key) { default }` applies the default only while the key is absent.
+    //
+    // The default is what makes the core's own budget exist at all: with the platform policy off,
+    // `resolvePolicyMode` never selects `memory_limit` and the daemon injects no oom-killer service.
+    // `oomKillerDisabled` stays true, so the default crisis path is report-only (trim caches, one
+    // collection, no network reset) until the user asks for Kill Connections.
+    var oomKillerEnabled by dataStore.boolean(SettingsKey.OOM_KILLER_ENABLED) { true }
     var oomKillerDisabled by dataStore.boolean(SettingsKey.OOM_KILLER_DISABLED) { true }
     var oomMemoryLimitMB by dataStore.int(SettingsKey.OOM_MEMORY_LIMIT_MB) { 50 }
 

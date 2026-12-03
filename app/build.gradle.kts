@@ -3,9 +3,12 @@ import org.gradle.api.tasks.Sync
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.Properties
+import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application")
@@ -57,6 +60,104 @@ fun getVersionProps(propName: String): String {
     return ""
 }
 
+/**
+ * The `key=value` files this build reads for its identity: `libbox.provenance` (written by the
+ * kernel's `build_libbox` next to the AAR) and `libbox.lock.properties` (the revision this client
+ * claims to package). Both use the Properties format, so one reader answers for both.
+ */
+fun readKeyValueFile(file: File): Map<String, String> {
+    if (!file.isFile) return emptyMap()
+    val props = Properties()
+    file.inputStream().use { props.load(it) }
+    return props.stringPropertyNames().associateWith { props.getProperty(it).trim() }
+}
+
+fun sha256Of(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(1 shl 20)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+}
+
+fun ByteArray.indexOfBytes(needle: ByteArray): Int {
+    if (needle.isEmpty() || needle.size > size) return -1
+    val last = size - needle.size
+    outer@ for (start in 0..last) {
+        if (this[start] != needle[0]) continue
+        for (offset in 1 until needle.size) {
+            if (this[start + offset] != needle[offset]) continue@outer
+        }
+        return start
+    }
+    return -1
+}
+
+/**
+ * True when some `libbox.so` inside [aar] contains [needle] as a plain byte run.
+ *
+ * This is how the kernel's build stamp is read back out of the artifact: `-X
+ * github.com/sagernet/sing-box/constant.Version=<version>` is linked in as a NUL-terminated atom
+ * (the symbol path itself does not survive), so a byte search for the recorded version is the
+ * strongest statement available without a device or a Go toolchain. Measured on a real AAR: a
+ * `v0.1.57-4-gff5429df2` build carries the atom `0.1.57-ff5429df2` verbatim in `jni/x86_64/libbox.so`.
+ */
+fun aarContains(aar: File, needle: String): Boolean {
+    val bytes = needle.toByteArray(Charsets.UTF_8)
+    if (bytes.size < 4) return false
+    ZipFile(aar).use { zip ->
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            if (!entry.name.endsWith("libbox.so")) continue
+            zip.getInputStream(entry).use { input ->
+                val chunk = ByteArray(1 shl 20)
+                var carry = ByteArray(0)
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read < 0) break
+                    val window = ByteArray(carry.size + read)
+                    System.arraycopy(carry, 0, window, 0, carry.size)
+                    System.arraycopy(chunk, 0, window, carry.size, read)
+                    if (window.indexOfBytes(bytes) >= 0) return true
+                    // A stamp split across a chunk boundary is the one miss this loop can cause.
+                    val keep = minOf(bytes.size - 1, window.size)
+                    carry = window.copyOfRange(window.size - keep, window.size)
+                }
+            }
+        }
+    }
+    return false
+}
+
+/**
+ * The kernel identity this client packages.
+ *
+ * Two sources, and the split is deliberate:
+ *
+ *  * `libbox.provenance` is the PRODUCER's record (the kernel builder writes it next to the AAR);
+ *    it wins because it is the only file that describes the bytes themselves.
+ *  * `libbox.lock.properties` is THIS repository's claim (which core revision the release ships).
+ *    It is filled by the release chain from the kernel run that produced the AARs, and the gate
+ *    below refuses a mismatch. It is empty in the repository on purpose: a pin that is written
+ *    before the artifact exists is a promise, not a record.
+ */
+val libboxAar = file("libs/libbox.aar")
+val libboxLegacyAar = file("libs/libbox-legacy.aar")
+val libboxProvenanceFile = file("libs/libbox.provenance")
+val libboxLockFile = rootProject.file("libbox.lock.properties")
+
+val libboxProvenance: Map<String, String> = readKeyValueFile(libboxProvenanceFile)
+
+val coreCommitFull: String = libboxProvenance["commit"].orEmpty()
+val coreCommit: String = if (coreCommitFull.isEmpty()) "unknown" else coreCommitFull.take(12)
+val coreVersion: String = libboxProvenance["version"].orEmpty().ifEmpty { "unknown" }
+
 android {
     namespace = "io.nekohasekai.sfa"
     compileSdk = 37
@@ -78,6 +179,13 @@ android {
         versionCode = getVersionProps("VERSION_CODE").toInt()
         versionName = getVersionProps("VERSION_NAME")
         base.archivesName.set("SFA-${versionName}")
+
+        // Which kernel revision this APK carries. "unknown" means no libbox.provenance was present
+        // at configuration time (a local build without a kernel artifact); the gate below refuses
+        // that once an AAR is actually packaged.
+        buildConfigField("String", "CORE_COMMIT", "\"$coreCommit\"")
+        buildConfigField("String", "CORE_COMMIT_FULL", "\"$coreCommitFull\"")
+        buildConfigField("String", "CORE_VERSION", "\"$coreVersion\"")
     }
 
     signingConfigs {
@@ -369,6 +477,190 @@ dependencies {
     // Xposed API for self-hooking VPN hide module
     compileOnly("de.robv.android.xposed:api:82")
     compileOnly(project(":libxposed-api"))
+}
+
+// ---------------------------------------------------------------------------
+// Kernel provenance gate
+//
+// The client packages two kernel AARs - libbox.aar for play/other and libbox-legacy.aar for the
+// API 21 otherLegacy flavor - and both are produced by the kernel CI workflow
+// `.github/workflows/android-core-arm64.yml` from ONE commit. Nothing in this repository used to
+// record which revision that was, so an AAR could be copied from any build and the APK would still
+// call itself 1.15.0-alpha.13.
+//
+// `libbox.provenance` (written by the kernel's build_libbox next to the AAR) is the producer's own
+// record: commit, version, and the resolved tags per variant. This gate refuses to build when:
+//
+//   * an AAR is packaged but no provenance travels with it (the APK would carry an unlabelled core);
+//   * the recorded commit is not a revision, or the recorded tag sets are absent;
+//   * libbox.lock.properties names a coreCommit and the provenance disagrees (a release chain that
+//     fetched one revision and packaged another);
+//   * libbox.lock.properties records an AAR digest and the bytes disagree;
+//   * the AAR does not contain the version atom its provenance records (a relabelled or stale AAR);
+//   * the two variants claim the same profile: android-main carries with_naive_outbound and
+//     android-legacy does not. The kernel workflow owns the FULL tag policy; this asserts only the
+//     one difference the dual-AAR packaging exists for, so a "legacy" AAR that is really the main
+//     build fails here instead of at runtime on an API 21 device.
+//
+// A missing AAR is not a failure: this project supports building without one (the dependency is an
+// optional file), and the gate must not break an IDE sync. Once an AAR IS packaged, every check is
+// fatal.
+// ---------------------------------------------------------------------------
+val verifyLibboxProvenance = tasks.register("verifyLibboxProvenance") {
+    group = "verification"
+    description = "Assert every packaged libbox AAR is the kernel build its provenance records"
+    inputs.file(libboxAar).withPropertyName("libboxAar").optional()
+    inputs.file(libboxLegacyAar).withPropertyName("libboxLegacyAar").optional()
+    inputs.file(libboxProvenanceFile).withPropertyName("libboxProvenance").optional()
+    inputs.file(libboxLockFile).withPropertyName("libboxLock").optional()
+
+    val aars = listOf(libboxAar, libboxLegacyAar)
+    val provenanceFile = libboxProvenanceFile
+    val lockFile = libboxLockFile
+
+    doLast {
+        val provenance = readKeyValueFile(provenanceFile)
+        val lock = readKeyValueFile(lockFile)
+        val packaged = aars.filter { it.isFile }
+
+        if (packaged.isEmpty()) {
+            logger.lifecycle(
+                "verifyLibboxProvenance: no AAR in app/libs - skipping (this build packages no kernel library)",
+            )
+            return@doLast
+        }
+
+        if (provenance.isEmpty()) {
+            throw GradleException(
+                """
+                app/libs/libbox.provenance is missing, but ${packaged.joinToString(", ") { it.name }} is packaged.
+                The kernel builder writes that record next to the AAR, and it is the only file that says which
+                revision the bytes are. CI publishes it with the artifact:
+                  gh run download <run> --name android-core-arm64-records-<sha>   # libbox.provenance
+                  gh run download <run> --name android-core-arm64-legacy-<sha>   # libbox-legacy.aar
+                Put libbox.provenance next to the AARs in app/libs/ and retry.
+                """.trimIndent(),
+            )
+        }
+
+        val commit = provenance["commit"].orEmpty()
+        val version = provenance["version"].orEmpty()
+        val sha40 = Regex("^[0-9a-f]{40}$")
+        if (!sha40.matches(commit)) {
+            throw GradleException(
+                "libbox.provenance records commit '$commit', which is not a 40-hex revision. The AAR cannot be attributed.",
+            )
+        }
+        if (version.isEmpty()) {
+            throw GradleException("libbox.provenance records no version; the packaged AAR cannot be attributed.")
+        }
+
+        val mainTags = provenance["tags.android-main"].orEmpty()
+        val legacyTags = provenance["tags.android-legacy"].orEmpty()
+        if (mainTags.isEmpty() || legacyTags.isEmpty()) {
+            throw GradleException(
+                "libbox.provenance does not record both tags.android-main and tags.android-legacy. " +
+                    "It was not written by the kernel's build_libbox, so the packaged AARs cannot be compared.",
+            )
+        }
+        fun hasTag(tags: String, tag: String) = tags.split(",").any { it.trim() == tag }
+        if (!hasTag(mainTags, "with_naive_outbound")) {
+            throw GradleException(
+                "libbox.provenance tags.android-main does not carry with_naive_outbound, so the AAR this build " +
+                    "packages for play/other is not the naive-enabled build. Lineage: $mainTags",
+            )
+        }
+        if (hasTag(legacyTags, "with_naive_outbound")) {
+            throw GradleException(
+                "libbox.provenance tags.android-legacy carries with_naive_outbound. The API 21 AAR must not link " +
+                    "the naive outbound (it is the build without Cronet); a legacy AAR that does is a main build " +
+                    "renamed. Lineage: $legacyTags",
+            )
+        }
+
+        val lockCommit = lock["coreCommit"].orEmpty()
+        if (lockCommit.isNotEmpty()) {
+            if (!sha40.matches(lockCommit)) {
+                throw GradleException(
+                    "libbox.lock.properties coreCommit '$lockCommit' is not a 40-hex revision.",
+                )
+            }
+            if (!lockCommit.equals(commit, ignoreCase = true)) {
+                throw GradleException(
+                    """
+                    The packaged core is not the revision this client pins.
+                      libbox.provenance commit : $commit
+                      libbox.lock.properties   : $lockCommit
+                    Fetch the AARs built from the pinned revision (the kernel CI run for that commit) instead of
+                    editing the lock to match a local build.
+                    """.trimIndent(),
+                )
+            }
+        } else {
+            logger.warn(
+                "verifyLibboxProvenance: libbox.lock.properties has no coreCommit. The build is attributable " +
+                    "(provenance commit $commit) but the release pin is unset; a release build must fill it.",
+            )
+        }
+
+        packaged.forEach { aar ->
+            val digestKey = if (aar.name == "libbox.aar") "libboxSha256" else "libboxLegacySha256"
+            val expectedDigest = lock[digestKey].orEmpty()
+            if (expectedDigest.isNotEmpty()) {
+                val actualDigest = sha256Of(aar)
+                if (!actualDigest.equals(expectedDigest, ignoreCase = true)) {
+                    throw GradleException(
+                        """
+                        ${aar.name} is not the bytes this client records.
+                          libbox.lock.properties $digestKey : $expectedDigest
+                          actual sha256                     : $actualDigest
+                        The lock records the artifact the kernel CI published for the pinned revision; these bytes are
+                        a different build. Replace the AAR (do not edit the lock).
+                        """.trimIndent(),
+                    )
+                }
+                logger.lifecycle("verifyLibboxProvenance: ${aar.name} sha256 matches libbox.lock.properties")
+            } else {
+                logger.warn(
+                    "verifyLibboxProvenance: libbox.lock.properties records no $digestKey; ${aar.name} is checked " +
+                        "by revision only.",
+                )
+            }
+
+            // The version atom is what the kernel linked into this very .so. A stamp shorter than 5
+            // bytes is too weak to search for, and that is recorded rather than assumed away.
+            if (version.length >= 5) {
+                if (!aarContains(aar, version)) {
+                    throw GradleException(
+                        """
+                        ${aar.name} does not contain the version its provenance records.
+                          provenance version : $version
+                        The AAR was not produced by the build that wrote libbox.provenance - it is a different
+                        revision with the same file name. Replace it with the artifact published for this core.
+                        """.trimIndent(),
+                    )
+                }
+            } else {
+                logger.warn(
+                    "verifyLibboxProvenance: provenance version '$version' is shorter than 5 bytes; the atom " +
+                        "search was skipped for ${aar.name}.",
+                )
+            }
+        }
+
+        logger.lifecycle(
+            "verifyLibboxProvenance: OK - ${packaged.joinToString(", ") { it.name }} from core " +
+                "${commit.take(12)} (version $version)",
+        )
+    }
+}
+
+// preBuild is the common ancestor of every variant's pre<...>Build, so the gate runs for
+// assembleOtherLegacyRelease, assembleOtherRelease and the play flavor alike - the legacy AAR is the
+// one with no other consumer, and it must not be the one variant that skips verification. Matching
+// both shapes keeps the wiring alive if a future AGP renames the shared hook.
+tasks.matching { it.name == "preBuild" || (it.name.startsWith("pre") && it.name.endsWith("Build")) }.configureEach {
+    dependsOn(verifyLibboxProvenance)
 }
 
 val playCredentialsJSON = rootProject.file("service-account-credentials.json")
