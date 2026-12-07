@@ -1,0 +1,307 @@
+name: Android APK
+
+# Builds the Android client from the exact kernel AARs named by libbox.lock.properties.
+#
+# The chain this workflow makes machine-checkable:
+#
+#   libbox.lock.properties (coreCommit + two sha256)
+#     -> kernel run artifact names      android-core-arm64-<sha>, ...-legacy-<sha>, ...-records-<sha>
+#     -> downloaded bytes               libbox.aar, libbox-legacy.aar, libbox.provenance
+#     -> explicit sha256 gate           the bytes equal the lock (fail before Gradle)
+#     -> verifyLibboxProvenance         the provenance's commit/version/tags still agree
+#     -> :app:assembleDebug             debug APKs for play / other / otherLegacy
+#     -> APK inspection                 sha256 list + lib/arm64-v8a/libbox.so actually packaged
+#
+# There is deliberately no continue-on-error anywhere: a missing artifact, a digest mismatch or a
+# failed provenance gate must fail the job.
+#
+# The kernel repository is public. GITHUB_TOKEN is scoped to THIS repository and cannot read
+# another repository's Actions artifacts; set the KERNEL_GH_TOKEN secret (a classic PAT with
+# `repo`, or a fine-grained token with Actions:read on Piggy-Cat-bit-shadow/JiejieBox).
+# `GH_TOKEN` is accepted as a fallback name.
+on:
+  workflow_dispatch:
+    inputs:
+      core_sha:
+        description: >-
+          Kernel commit (40-hex) whose AARs this APK packages.
+          Leave empty to use coreCommit from libbox.lock.properties.
+        required: false
+        type: string
+      core_run_id:
+        description: >-
+          Kernel Actions run id that published the AARs.
+          Leave empty to resolve it from the android-core-arm64-records-<sha> artifact.
+        required: false
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "*.gradle.kts"
+      - "gradle/**"
+      - "gradle.properties"
+      - "libbox.lock.properties"
+      - "version.properties"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Canonical repository name. The old `sing-box` name redirects here, but use the real one.
+  KERNEL_REPO: Piggy-Cat-bit-shadow/JiejieBox
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-debug-apk:
+    name: assembleDebug from pinned kernel AARs
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out the client
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # AGP 9.3.1 minimum/default JDK is 17; Gradle 9.7 requires Java 17+.
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      # app/build.gradle.kts pins compileSdk = 37, compileSdkMinor = 1 and
+      # ndkVersion = 28.0.13004108. AGP 9.3.1 resolves that to platforms;android-37.1 and its
+      # default build-tools is 36.0.0. All four packages below exist in the Google SDK repository.
+      - name: Install Android SDK packages
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-37.1 build-tools;36.0.0 ndk;28.0.13004108"
+
+      - name: Resolve the kernel core and run
+        id: core
+        env:
+          GH_TOKEN: ${{ secrets.KERNEL_GH_TOKEN || secrets.GH_TOKEN }}
+          INPUT_CORE_SHA: ${{ inputs.core_sha }}
+          INPUT_CORE_RUN_ID: ${{ inputs.core_run_id }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            fail "No token for $KERNEL_REPO. Add the repository secret KERNEL_GH_TOKEN (or GH_TOKEN) with read access to that repository's Actions artifacts. GITHUB_TOKEN cannot be used across repositories."
+          fi
+
+          lock=libbox.lock.properties
+          [[ -f "$lock" ]] || fail "$lock is missing; this build cannot name the kernel it packages."
+
+          lock_core="$(sed -n 's/^coreCommit=//p' "$lock" | tr -d '\r')"
+          core_sha="${INPUT_CORE_SHA:-$lock_core}"
+          [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] \
+            || fail "core_sha '$core_sha' is not a 40-character lowercase hex revision (pass core_sha or set coreCommit in $lock)."
+          [[ -n "$lock_core" ]] \
+            || fail "$lock has an empty coreCommit; a release APK must name the kernel revision it packages."
+          [[ "$lock_core" == "$core_sha" ]] \
+            || fail "$lock pins coreCommit=$lock_core but this run would package core=$core_sha. The AARs and the lock must name the same kernel commit; update the lock in the same commit as the pin."
+
+          if [[ -n "$INPUT_CORE_RUN_ID" ]]; then
+            run_id="$INPUT_CORE_RUN_ID"
+          else
+            # The records artifact is small and always published with the AARs; its name carries
+            # the full 40-hex core revision, so it identifies the run without guessing a workflow.
+            run_id="$(gh api "repos/$KERNEL_REPO/actions/artifacts?name=android-core-arm64-records-$core_sha&per_page=100" \
+              --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id // empty')"
+          fi
+          [[ "$run_id" =~ ^[0-9]+$ ]] \
+            || fail "No unexpired kernel run found for core $core_sha. Pass core_run_id explicitly, or check that the kernel run's artifacts have not expired."
+
+          run_json="$(gh api "repos/$KERNEL_REPO/actions/runs/$run_id")"
+          run_sha="$(jq -r '.head_sha // empty' <<<"$run_json")"
+          run_conclusion="$(jq -r '.conclusion // empty' <<<"$run_json")"
+          [[ "$run_sha" == "$core_sha" ]] \
+            || fail "Kernel run $run_id was for commit $run_sha, not $core_sha. core_sha and core_run_id must describe the same run."
+          [[ "$run_conclusion" == "success" ]] \
+            || fail "Kernel run $run_id concluded '$run_conclusion', not success; its artifacts are not a trusted source."
+
+          artifact_main="android-core-arm64-$core_sha"
+          artifact_legacy="android-core-arm64-legacy-$core_sha"
+          artifact_records="android-core-arm64-records-$core_sha"
+          available="$(gh api "repos/$KERNEL_REPO/actions/runs/$run_id/artifacts?per_page=100" --jq '.artifacts[].name')"
+          for name in "$artifact_main" "$artifact_legacy" "$artifact_records"; do
+            if ! grep -Fxq "$name" <<<"$available"; then
+              fail "Kernel run $run_id has no artifact '$name'. Available: $(tr '\n' ' ' <<<"$available")"
+            fi
+          done
+
+          {
+            echo "core_sha=$core_sha"
+            echo "run_id=$run_id"
+            echo "artifact_main=$artifact_main"
+            echo "artifact_legacy=$artifact_legacy"
+            echo "artifact_records=$artifact_records"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Kernel AAR source"
+            echo ""
+            echo "- core: \`$core_sha\`"
+            echo "- run: [$run_id](https://github.com/$KERNEL_REPO/actions/runs/$run_id)"
+            echo "- artifacts: \`$artifact_main\`, \`$artifact_legacy\`, \`$artifact_records\`"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Download the three kernel artifacts
+        env:
+          GH_TOKEN: ${{ secrets.KERNEL_GH_TOKEN || secrets.GH_TOKEN }}
+          RUN_ID: ${{ steps.core.outputs.run_id }}
+          ARTIFACT_MAIN: ${{ steps.core.outputs.artifact_main }}
+          ARTIFACT_LEGACY: ${{ steps.core.outputs.artifact_legacy }}
+          ARTIFACT_RECORDS: ${{ steps.core.outputs.artifact_records }}
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/kernel-aar"
+          rm -rf "$dest"
+          mkdir -p "$dest/main" "$dest/legacy" "$dest/records" app/libs
+
+          gh run download "$RUN_ID" --repo "$KERNEL_REPO" --name "$ARTIFACT_MAIN" --dir "$dest/main"
+          gh run download "$RUN_ID" --repo "$KERNEL_REPO" --name "$ARTIFACT_LEGACY" --dir "$dest/legacy"
+          gh run download "$RUN_ID" --repo "$KERNEL_REPO" --name "$ARTIFACT_RECORDS" --dir "$dest/records"
+
+          test -s "$dest/main/libbox.aar"
+          test -s "$dest/legacy/libbox-legacy.aar"
+          test -s "$dest/records/libbox.provenance"
+          test -s "$dest/records/android-libbox-manifest.json"
+
+          # app/libs/ is gitignored on purpose: the AARs are build inputs, not source.
+          cp "$dest/main/libbox.aar" app/libs/libbox.aar
+          cp "$dest/legacy/libbox-legacy.aar" app/libs/libbox-legacy.aar
+          cp "$dest/records/libbox.provenance" app/libs/libbox.provenance
+
+          echo "Downloaded kernel artifacts for run $RUN_ID:"
+          ls -l app/libs
+
+      - name: Verify lock, manifest, provenance and AAR bytes
+        env:
+          CORE_SHA: ${{ steps.core.outputs.core_sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          lock=libbox.lock.properties
+          lock_core="$(sed -n 's/^coreCommit=//p' "$lock" | tr -d '\r')"
+          lock_main="$(sed -n 's/^libboxSha256=//p' "$lock" | tr -d '\r')"
+          lock_legacy="$(sed -n 's/^libboxLegacySha256=//p' "$lock" | tr -d '\r')"
+
+          [[ "$lock_core" == "$CORE_SHA" ]] \
+            || fail "$lock coreCommit=$lock_core, expected $CORE_SHA"
+          [[ "$lock_main" =~ ^[0-9a-f]{64}$ ]] \
+            || fail "$lock has no valid libboxSha256 (got '$lock_main')"
+          [[ "$lock_legacy" =~ ^[0-9a-f]{64}$ ]] \
+            || fail "$lock has no valid libboxLegacySha256 (got '$lock_legacy')"
+
+          check_aar() {
+            local file="$1" label="$2" expected="$3" actual
+            [[ -s "$file" ]] || fail "$file is missing or empty"
+            actual="$(sha256sum "$file" | awk '{print $1}')"
+            [[ "$actual" == "$expected" ]] \
+              || fail "$file sha256=$actual, $lock $label=$expected: the AAR is not the bytes this client pins."
+            echo "OK  $file sha256=$actual ($label)"
+          }
+          check_aar app/libs/libbox.aar libboxSha256 "$lock_main"
+          check_aar app/libs/libbox-legacy.aar libboxLegacySha256 "$lock_legacy"
+
+          prov=app/libs/libbox.provenance
+          [[ -s "$prov" ]] || fail "$prov is missing; the Gradle provenance gate would reject the build."
+          grep -qx "commit=$CORE_SHA" "$prov" \
+            || fail "$prov does not record commit=$CORE_SHA (producer and client disagree)."
+          prov_version="$(sed -n 's/^version=//p' "$prov" | tr -d '\r')"
+          [[ -n "$prov_version" ]] || fail "$prov records no version."
+          grep -q '^tags.android-main=' "$prov" || fail "$prov records no tags.android-main."
+          grep -q '^tags.android-legacy=' "$prov" || fail "$prov records no tags.android-legacy."
+
+          # The manifest is the kernel run's own statement about the bytes it published. Check it
+          # against both the client lock and the downloaded files so all three sources agree.
+          manifest="$RUNNER_TEMP/kernel-aar/records/android-libbox-manifest.json"
+          [[ -s "$manifest" ]] || fail "$manifest is missing."
+          jq -e --arg sha "$CORE_SHA" '.core_commit == $sha' "$manifest" >/dev/null \
+            || fail "manifest core_commit does not equal $CORE_SHA"
+          jq -e '.target == "android/arm64"' "$manifest" >/dev/null \
+            || fail "manifest target is not android/arm64"
+          manifest_main="$(jq -r '.artifacts[] | select(.variant == "android-main") | .sha256' "$manifest")"
+          manifest_legacy="$(jq -r '.artifacts[] | select(.variant == "android-legacy") | .sha256' "$manifest")"
+          [[ "$manifest_main" == "$lock_main" ]] \
+            || fail "manifest android-main sha256=$manifest_main, lock libboxSha256=$lock_main"
+          [[ "$manifest_legacy" == "$lock_legacy" ]] \
+            || fail "manifest android-legacy sha256=$manifest_legacy, lock libboxLegacySha256=$lock_legacy"
+
+          echo "AAR gate OK: core=$CORE_SHA version=$prov_version"
+          echo "  libbox.aar        $lock_main"
+          echo "  libbox-legacy.aar $lock_legacy"
+
+      - name: Build debug APKs
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          # verifyLibboxProvenance is also wired to preBuild; invoking it explicitly makes the
+          # gate's own result visible before assembly starts.
+          ./gradlew --no-daemon --console=plain --stacktrace \
+            :app:verifyLibboxProvenance :app:assembleDebug
+
+      - name: Inspect APKs, print digests and provenance
+        run: |
+          set -euo pipefail
+          mapfile -t apks < <(find app/build/outputs/apk -type f -name '*.apk' | sort)
+          (( ${#apks[@]} > 0 )) || { echo "::error::assembleDebug produced no APK"; exit 1; }
+
+          sha256sum "${apks[@]}" | tee apk-sha256.txt
+          echo
+          echo "--- app/libs/libbox.provenance (the packaged core) ---"
+          cat app/libs/libbox.provenance
+          echo
+          echo "--- libbox.lock.properties (the client's claim) ---"
+          grep -E '^(coreCommit|libboxSha256|libboxLegacySha256)=' libbox.lock.properties
+          echo
+
+          # The AAR carries jni/arm64-v8a/libbox.so; AGP merges it into lib/arm64-v8a/libbox.so.
+          # Other ABI splits exist only for the Java libraries, so they do not carry libbox.
+          with_libbox=0
+          for apk in "${apks[@]}"; do
+            if unzip -l "$apk" | grep -F 'lib/arm64-v8a/libbox.so' >/dev/null; then
+              echo "OK  $apk contains lib/arm64-v8a/libbox.so"
+              with_libbox=$((with_libbox + 1))
+            fi
+          done
+          (( with_libbox > 0 )) \
+            || { echo "::error::no APK contains lib/arm64-v8a/libbox.so: the kernel AAR was not packaged"; exit 1; }
+
+          {
+            echo "### Debug APKs"
+            echo ""
+            echo '```'
+            cat apk-sha256.txt
+            echo '```'
+            echo ""
+            echo "APKs carrying arm64 libbox: $with_libbox/${#apks[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload debug APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-debug-apk-${{ steps.core.outputs.core_sha }}
+          path: |
+            app/build/outputs/apk/**/*.apk
+            apk-sha256.txt
+            app/libs/libbox.provenance
+            libbox.lock.properties
+          if-no-files-found: error
+          retention-days: 14
