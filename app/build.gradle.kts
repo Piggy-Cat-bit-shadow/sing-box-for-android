@@ -460,6 +460,9 @@ dependencies {
     "androidTestOtherImplementation"(composeBom24)
     "androidTestOtherLegacyImplementation"(composeBom21)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    // Plain JVM tests: the compatibility behaviour that has to be inherited from the mature
+    // client is pure data logic, so it must be testable without a device or an emulator.
+    testImplementation("junit:junit:4.13.2")
 
     // Common Compose-related libraries
     implementation("sh.calvin.reorderable:reorderable:3.1.0")

@@ -248,6 +248,17 @@ jobs:
           echo "  libbox.aar        $lock_main"
           echo "  libbox-legacy.aar $lock_legacy"
 
+      # Pure-logic compatibility tests, one task per variant. They are the only automated check on
+      # the behaviour this client must inherit from the mature one (the terminal url-test pair and
+      # its display decision), and they need no device or emulator.
+      - name: Unit-test the compatibility contract
+        run: |
+          set -euo pipefail
+          ./gradlew --console=plain \
+            :app:testPlayDebugUnitTest \
+            :app:testOtherDebugUnitTest \
+            :app:testOtherLegacyDebugUnitTest
+
       - name: Build debug APKs
         run: |
           set -euo pipefail
