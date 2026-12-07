@@ -24,6 +24,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import io.nekohasekai.sfa.compose.model.urlTestDisplay
+import io.nekohasekai.sfa.compose.model.UrlTestDisplay
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -167,6 +169,7 @@ fun OutboundPickerScreen(
                     tag = item.tag,
                     type = Libbox.proxyDisplayType(item.type),
                     urlTestDelay = item.urlTestDelay,
+                    urlTestTime = item.urlTestTime,
                     isSelected = selectedOutbound == item.tag,
                     onClick = { selectOutbound(item.tag) },
                 )
@@ -180,6 +183,7 @@ private fun OutboundPickerItem(
     tag: String,
     type: String? = null,
     urlTestDelay: Int = 0,
+    urlTestTime: Long = 0L,
     isSelected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -206,12 +210,18 @@ private fun OutboundPickerItem(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (urlTestDelay > 0) {
-                        Text(
+                    when (urlTestDisplay(urlTestDelay, urlTestTime)) {
+                        UrlTestDisplay.Delay -> Text(
                             text = "${urlTestDelay}ms",
                             style = MaterialTheme.typography.bodySmall,
                             color = outboundDelayColor(urlTestDelay),
                         )
+                        UrlTestDisplay.Timeout -> Text(
+                            text = stringResource(R.string.url_test_timeout),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        UrlTestDisplay.Untested -> Unit
                     }
                 }
             }

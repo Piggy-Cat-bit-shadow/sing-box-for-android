@@ -1,6 +1,9 @@
 package io.nekohasekai.sfa.compose.screen.dashboard
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.res.stringResource
+import io.nekohasekai.sfa.compose.model.UrlTestDisplay
+import io.nekohasekai.sfa.compose.model.urlTestDisplay
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -60,7 +63,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -605,13 +607,24 @@ private fun ProxyChip(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
-                    if (item.urlTestDelay > 0) {
-                        Text(
+                    // A finished probe and a probe that never ran used to look identical here:
+                    // both fell through `delay > 0` and rendered nothing. The kernel reports the
+                    // pair, so the failure now carries the localized "timeout" instead of being
+                    // silently indistinguishable from "not tested yet".
+                    when (urlTestDisplay(item.urlTestDelay, item.urlTestTime)) {
+                        UrlTestDisplay.Delay -> Text(
                             text = "${item.urlTestDelay}ms",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.forDelay(item.urlTestDelay),
                         )
+                        UrlTestDisplay.Timeout -> Text(
+                            text = stringResource(R.string.url_test_timeout),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        UrlTestDisplay.Untested -> Unit
                     }
                 }
             }

@@ -744,4 +744,7 @@
     <string name="endpoint_browser_navigation_failed">Browser navigation failed: %1$s</string>
     <string name="endpoint_browser_too_many_windows">The authentication page opened too many browser windows.</string>
     <string name="endpoint_browser_profile_unavailable">Browser authentication is unavailable on this device.</string>
+    <!-- A finished url-test that produced no delay. Distinct from "never tested", which shows
+         nothing at all; the terminal-pair semantics are pinned in UrlTestResultTest. -->
+    <string name="url_test_timeout">timeout</string>
 </resources>
