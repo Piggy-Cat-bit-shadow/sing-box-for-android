@@ -2,6 +2,7 @@ package io.nekohasekai.sfa.vendor
 
 import android.os.Build
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.sfa.update.UpdateAssetSelection
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.ktx.unwrap
 import io.nekohasekai.sfa.update.UpdateInfo
@@ -29,8 +30,6 @@ class GitHubUpdateChecker : Closeable {
         // handed the armeabi-v7a or the x86_64 build and the install would fail on ABI, not on
         // version. API 23 is now simply below the product floor: it is a negative control, not a
         // track, because the legacy (API 21) line is not shipped this round.
-        private const val MIN_SUPPORTED_API = 24
-        private const val ASSET_PREFIX = "JiejieBox-"
     }
 
     private val client = Libbox.newHTTPClient().apply {
@@ -83,30 +82,18 @@ class GitHubUpdateChecker : Closeable {
     /**
      * Picks the one APK this device can install, or null when the release does not carry it.
      *
-     * A missing asset returns null so the caller falls back to the release page instead of handing
-     * the user an artifact for another architecture. The decision is made on the device's supported
-     * ABI list (most preferred first) and on the product floor, which is what makes an API 23 device
-     * - and an ABI the release does not ship - a refusal rather than a wrong download.
+     * The rule itself lives in [UpdateAssetSelection] so it can be tested without a device; this
+     * method only supplies the device facts and maps the chosen name back to its asset.
      */
     private fun selectAsset(release: GitHubRelease, metadata: VersionMetadata): GitHubAsset? {
-        if (Build.VERSION.SDK_INT < MIN_SUPPORTED_API) return null
-        val supported = Build.SUPPORTED_ABIS.toList()
-        val candidates =
-            release.assets.filter { asset ->
-                asset.name.startsWith(ASSET_PREFIX) &&
-                    asset.name.endsWith(".apk") &&
-                    !asset.name.contains("play") &&
-                    !asset.name.contains("legacy") &&
-                    metadata.versionCode > 0
-            }
-        if (candidates.isEmpty()) return null
-        for (abi in supported) {
-            val exact = candidates.firstOrNull { it.name.contains(abi) }
-            if (exact != null) return exact
-        }
-        // The split-per-ABI release is the shipping shape; the universal APK is only a fallback for
-        // a device whose preferred ABI is not listed separately.
-        return candidates.firstOrNull { it.name.contains("universal") }
+        val chosen =
+            UpdateAssetSelection.select(
+                assetNames = release.assets.map { it.name },
+                supportedAbis = Build.SUPPORTED_ABIS.toList(),
+                sdkInt = Build.VERSION.SDK_INT,
+                versionCode = metadata.versionCode,
+            ) ?: return null
+        return release.assets.firstOrNull { it.name == chosen }
     }
 
     private fun downloadMetadata(release: GitHubRelease): VersionMetadata? {
