@@ -107,12 +107,11 @@ data class ProviderRefreshSummary(
         fun parse(raw: String?): ProviderRefreshSummary? {
             if (raw.isNullOrBlank()) return null
             return runCatching {
-                // A document that is neither a capability answer nor a batch report is not "a report
-                // with zero providers": an empty JSON object would otherwise decode into a summary
-                // whose every field is a default, and the UI would claim no providers are configured.
+                // `{}` is a REAL report, not an unreadable one: the kernel serializes its batch with
+                // protobuf's `omitempty`, so a box with no remote providers answers an empty object.
+                // Only a `supported:false` capability document means "this core cannot refresh".
                 val element = json.parseToJsonElement(raw)
-                val obj = element as? kotlinx.serialization.json.JsonObject ?: return null
-                if (!obj.containsKey("supported") && !obj.containsKey("results")) return null
+                if (element !is kotlinx.serialization.json.JsonObject) return null
                 json.decodeFromJsonElement(ProviderRefreshSummary.serializer(), element)
             }.getOrNull()
         }

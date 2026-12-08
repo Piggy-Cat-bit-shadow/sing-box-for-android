@@ -294,6 +294,10 @@ class DashboardViewModel :
     }
 
     private suspend fun applySelectedProfile() {
+        // The running core this screen observes is the local one; a remote session has its own
+        // selected profile and its own document. Reloading it with our selection would apply a file
+        // the remote box never had.
+        if (CommandTarget.isRemote) return
         if (_serviceStatus.value != Status.Started) return
         if (Settings.detectServiceMode() == Settings.serviceMode) {
             // The reload carries its own request identity and reads back the instance it left

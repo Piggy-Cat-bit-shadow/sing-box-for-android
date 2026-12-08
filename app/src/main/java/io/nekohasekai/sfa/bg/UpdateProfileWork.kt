@@ -107,7 +107,11 @@ class UpdateProfileWork {
             // makes it retry. An apply that could not be confirmed is logged, not retried - the next
             // run is the retry, and a worker that retried on an unreachable command socket would
             // hammer it.
-            if (Settings.startedByUser) {
+            // No `startedByUser` gate: that flag records an INTENT, not whether the core is running,
+            // and a stale value would silently skip the refresh. ProfileApply already answers a
+            // stopped core with SavedOnly(SERVICE_STOPPED) and a stopped-provider refresh with
+            // Skipped("not running"), so the no-service case is reported rather than guessed at.
+            run {
                 selectedProfileFile?.let { file ->
                     val expected =
                         runCatching { ProfileApply.revisionOf(file.readText()) }

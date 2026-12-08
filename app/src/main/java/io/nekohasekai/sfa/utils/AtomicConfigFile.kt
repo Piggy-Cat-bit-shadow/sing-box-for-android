@@ -27,7 +27,11 @@ object AtomicConfigFile {
         if (!directory.isDirectory && !directory.mkdirs()) {
             error("cannot create profile directory: $directory")
         }
-        val temporary = File(directory, target.name + SUFFIX)
+        // A UNIQUE name per attempt, not `name + ".tmp"`. Two writers of the same profile (the
+        // scheduled worker and a manual update) would otherwise open the same temporary file: one
+        // wins the rename, the other's rename target no longer exists and throws, and the bytes it
+        // wrote may already be inside the winner's inode.
+        val temporary = File.createTempFile("${target.name}.", SUFFIX, directory)
         try {
             FileOutputStream(temporary).use { stream ->
                 stream.write(content.toByteArray(Charsets.UTF_8))

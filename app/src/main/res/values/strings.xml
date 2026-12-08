@@ -150,6 +150,7 @@
     <string name="provider_refresh_box_changed">The core instance was replaced during the provider refresh</string>
     <string name="provider_refresh_cancelled">The provider refresh was cancelled</string>
     <string name="provider_refresh_unavailable">Provider refresh unavailable: %1$s</string>
+    <string name="provider_refresh_unsupported">This core cannot report provider refreshes: %1$s</string>
     <string name="import_remote_profile">Import remote profile</string>
     <string name="import_remote_profile_message">Are you sure to import remote profile %1$s? You will connect to %2$s to download the configuration.</string>
     <string name="import_from_file_description">Import configuration from a local file</string>

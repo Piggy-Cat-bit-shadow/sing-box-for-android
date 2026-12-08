@@ -91,9 +91,21 @@ class ProviderRefreshTest {
         assertNull(ProviderRefreshSummary.parse(null))
         assertNull(ProviderRefreshSummary.parse(""))
         assertNull(ProviderRefreshSummary.parse("not json"))
-        // Neither a capability answer nor a report: an empty object would decode into a summary
-        // whose every field is a default and be shown as "no remote providers configured".
-        assertNull(ProviderRefreshSummary.parse("{}"))
+        assertNull(ProviderRefreshSummary.parse("[]"))
+    }
+
+    @Test
+    fun anEmptyObjectIsTheRealZeroProviderAnswer() {
+        // The Android path goes through the kernel gRPC `RefreshRemoteProviders`, whose response is
+        // serialized with protobuf `omitempty`: a box with no remote providers answers `{}`, not
+        // `{"results":[]}`. Treating `{}` as unreadable would report a failure for every plain
+        // configuration.
+        val summary = ProviderRefreshSummary.parse("{}")
+        assertNotNull(summary)
+        summary!!
+        assertEquals(0, summary.total)
+        assertTrue(summary.supported)
+        assertFalse(summary.partlyApplied)
     }
 
     @Test

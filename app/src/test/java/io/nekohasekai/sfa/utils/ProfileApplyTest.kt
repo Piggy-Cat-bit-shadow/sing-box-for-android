@@ -191,6 +191,19 @@ class ProfileApplyTest {
     }
 
     @Test
+    fun anOldCoresCapabilityAnswerIsNotAFailure() {
+        // `Unavailable` means "the answer could not be read" and is a failure; `Unsupported` means
+        // "this core predates the RPC" and must not turn a successful profile update into an error.
+        val report =
+            ProfileApply.Report(
+                ProfileApply.ConfigVerdict.Applied("44136fa355b3678"),
+                ProfileApply.ProviderVerdict.Unsupported("provider refresh is not supported"),
+            )
+        assertTrue(!report.isError)
+        assertTrue(report.configSettled)
+    }
+
+    @Test
     fun aFailedProviderIsAFailure() {
         val summary = ProviderRefreshSummary.parse("""{"results":[{"tag":"pp","status":"failed"}]}""")!!
         val report =

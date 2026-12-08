@@ -275,12 +275,14 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 profile.typed.lastUpdated = Date()
                 ProfileManager.update(profile)
 
-                // Update UI state with success indicator
+                // The success indicator is earned by the core's answer, not by the download: this
+                // screen used to show the check mark BEFORE applying, so an unchanged or refused
+                // document looked applied here while the dashboard showed nothing. The flag is set
+                // after `ProfileApply` below.
                 _uiState.update {
                     it.copy(
                         lastUpdated = profile.typed.lastUpdated,
                         isUpdating = false,
-                        showUpdateSuccess = true,
                     )
                 }
 
@@ -294,8 +296,8 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                             .getOrNull()
                             .orEmpty()
                     val report = ProfileApply.apply(selectedProfileUpdated, expected)
-                    if (report.isError) {
-                        _uiState.update { it.copy(isUpdating = false, showUpdateSuccess = false) }
+                    _uiState.update {
+                        it.copy(isUpdating = false, showUpdateSuccess = report.configSettled)
                     }
                     runCatching { GlobalEventBus.emit(UiEvent.ProfileUpdateReported(report)) }
                 }
@@ -303,6 +305,7 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update {
                     it.copy(
                         isUpdating = false,
+                        showUpdateSuccess = false,
                         errorMessage = e.message,
                     )
                 }

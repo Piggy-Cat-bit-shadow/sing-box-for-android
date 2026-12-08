@@ -51,9 +51,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.ServiceConnection
-import io.nekohasekai.sfa.compose.base.GlobalEventBus
 import io.nekohasekai.sfa.compose.base.SelectableMessageDialog
-import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.screen.tools.TaildropSendFile
 import io.nekohasekai.sfa.compose.screen.tools.TaildropSendManager
 import io.nekohasekai.sfa.compose.screen.tools.TaildropSendProgress
@@ -110,13 +108,10 @@ class ShareActivity :
             }
             connection.reconnect()
             RemoteControlManager.restore()
-            lifecycleScope.launch {
-                GlobalEventBus.events.collect { event ->
-                    if (event is UiEvent.ErrorMessage) {
-                        errorMessage = event.message
-                    }
-                }
-            }
+            // No collector on GlobalEventBus here. That bus is single-consumer (a channel): a second
+            // collector in this activity would take events meant for MainActivity - the profile/reload
+            // reports, service requests, navigation - and drop every type it does not handle. The
+            // share sheet reports its own failures through `errorMessage` above.
             setContent {
                 Theme {
                     ShareSheet()

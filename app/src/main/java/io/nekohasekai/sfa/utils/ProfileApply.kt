@@ -70,6 +70,12 @@ object ProfileApply {
     sealed class ProviderVerdict {
         data class Skipped(val reason: String) : ProviderVerdict()
 
+        /**
+         * The core does not implement provider refresh. A capability answer, not a broken provider:
+         * it must not turn a successful profile update into a failure on an older AAR.
+         */
+        data class Unsupported(val message: String) : ProviderVerdict()
+
         data class Unavailable(val message: String) : ProviderVerdict()
 
         data class Summary(val summary: ProviderRefreshSummary) : ProviderVerdict()
@@ -94,6 +100,7 @@ object ProfileApply {
                 -> true
 
                 else -> when (val providers = providers) {
+                    is ProviderVerdict.Unsupported -> false
                     is ProviderVerdict.Unavailable -> true
                     is ProviderVerdict.Summary ->
                         providers.summary.failed > 0 ||
@@ -249,8 +256,11 @@ object ProfileApply {
                 ?: return ProviderVerdict.Unavailable("the answer could not be read")
         if (!summary.supported) {
             // A core that predates the RPC answers a capability document, not a refresh report. It
-            // must not be shown as "no remote providers were configured".
-            return ProviderVerdict.Unavailable(summary.reason.ifEmpty { "this core cannot report provider refreshes" })
+            // must not be shown as "no remote providers were configured", and it is not a failure
+            // either: the profile update itself succeeded.
+            return ProviderVerdict.Unsupported(
+                summary.reason.ifEmpty { "this core cannot report provider refreshes" },
+            )
         }
         return ProviderVerdict.Summary(summary)
     }
@@ -313,6 +323,9 @@ object ProfileApply {
         val providerLine =
             when (val providers = report.providers) {
                 is ProviderVerdict.Skipped -> null
+
+                is ProviderVerdict.Unsupported ->
+                    context.getString(R.string.provider_refresh_unsupported, providers.message)
 
                 is ProviderVerdict.Unavailable ->
                     context.getString(R.string.provider_refresh_unavailable, providers.message)
