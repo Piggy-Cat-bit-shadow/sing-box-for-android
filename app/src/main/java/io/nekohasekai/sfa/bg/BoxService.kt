@@ -12,7 +12,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -28,6 +27,7 @@ import io.nekohasekai.libbox.PlatformEvents
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.MainActivity
 import io.nekohasekai.sfa.constant.Action
@@ -43,7 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -95,19 +95,20 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     // never ran. Creating it after `start()` makes the sink's lifetime strictly narrower.
     private lateinit var platformEvents: PlatformEvents
     private val idleModeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val idleModeUpdates = Channel<Boolean>(Channel.UNLIMITED)
 
-    init {
-        idleModeScope.launch {
-            for (idle in idleModeUpdates) {
-                if (idle) {
-                    commandServer.pause()
-                } else {
-                    commandServer.wake()
-                }
-            }
-        }
-    }
+    // The facts this service reports to the core, and the reason there is no Doze -> pause/wake
+    // mapping any more.
+    //
+    // The core owns the device policy; Android's job is to tell it what is true. What is true is
+    // "the screen is off", "the app is in the foreground", "the user unlocked the device" - not
+    // "the system entered doze", which is a power-management state that does not describe user
+    // interaction. This client used to translate doze into `pause()/wake()` while the core also
+    // derived strategy from the platform facts, i.e. two drivers for one decision; the mature
+    // client removed that translation for the same reason and reports the facts instead.
+    //
+    // The facts arrive on the main thread (`ProcessLifecycleOwner`, screen broadcasts) and the core
+    // requires them off it, so every call goes through [idleModeScope].
+    private val platformFactJobs = mutableListOf<Job>()
 
     private var receiverRegistered = false
     private val receiver =
@@ -118,9 +119,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                         stopService()
                     }
 
-                    PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            serviceUpdateIdleMode()
+                    Intent.ACTION_USER_PRESENT -> {
+                        // An unlock is the one event that says "the user is here again" without
+                        // guessing: the core turns it into a nudge, not into a policy change.
+                        if (::platformEvents.isInitialized) {
+                            idleModeScope.launch { reportFact { platformEvents.reportDeviceWake() } }
                         }
                     }
                 }
@@ -137,6 +140,47 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         // itself binds the server's StartedService, which NewCommandServer already created; what it
         // must not do is exist for a server whose start() threw.
         platformEvents = PlatformEvents(commandServer)
+        // The kernel owns the last-good transaction (persist active/last-good, repair an interrupted
+        // candidate at startup); it only runs when the host names a directory. Recovery-to-last-good
+        // stays OFF on purpose: with it on, a failed start silently runs the PREVIOUS document while
+        // the service reports Started, and this client has no surface that says "this is not the
+        // profile you selected". Persistence without the silent fallback is the part that is safe
+        // to enable before that surface exists.
+        runCatching {
+            commandServer.configureConfigRecovery(
+                File(service.filesDir, "config-recovery").absolutePath,
+                false,
+            )
+        }.onFailure { Log.w(TAG, "android: configure config recovery: ${it.message}") }
+        // Seed the facts that are already true, then keep them current. Reporting only on change
+        // would leave the core with its defaults until the first screen/lifecycle event, and the
+        // seed is what makes "screen is off and the app is backgrounded" the starting state instead
+        // of an assumption.
+        platformFactJobs +=
+            idleModeScope.launch {
+                reportFact { platformEvents.setAppForeground(AppLifecycleObserver.isForeground.value) }
+                reportFact { platformEvents.setScreenOn(AppLifecycleObserver.isScreenOn.value) }
+                platformFactJobs += launch {
+                    AppLifecycleObserver.isForeground.collect { foreground ->
+                        reportFact { platformEvents.setAppForeground(foreground) }
+                    }
+                }
+                platformFactJobs += launch {
+                    AppLifecycleObserver.isScreenOn.collect { screenOn ->
+                        reportFact { platformEvents.setScreenOn(screenOn) }
+                    }
+                }
+            }
+    }
+
+    /**
+     * Reports one platform fact, swallowing the race with teardown.
+     *
+     * `PlatformEvents.close()` makes later facts no-ops, so a fact that loses the race is not an
+     * error to surface - the same contract the trim path already documents.
+     */
+    private inline fun reportFact(crossinline fact: () -> Unit) {
+        runCatching { fact() }.onFailure { Log.w(TAG, "android: platform fact: ${it.message}") }
     }
 
     /**
@@ -319,11 +363,6 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     }
 
     @RequiresApi(Build.VERSION_CODES.M)
-    private fun serviceUpdateIdleMode() {
-        if (::commandServer.isInitialized) {
-            idleModeUpdates.trySend(Application.powerManager.isDeviceIdleMode)
-        }
-    }
 
     @OptIn(DelicateCoroutinesApi::class)
     private fun stopService() {
@@ -411,9 +450,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 receiver,
                 IntentFilter().apply {
                     addAction(Action.SERVICE_CLOSE)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
-                    }
+                    addAction(Intent.ACTION_USER_PRESENT)
                 },
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
@@ -442,7 +479,6 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         if (::platformEvents.isInitialized) {
             platformEvents.close()
         }
-        idleModeUpdates.cancel()
         idleModeScope.cancel()
         binder.close()
     }
