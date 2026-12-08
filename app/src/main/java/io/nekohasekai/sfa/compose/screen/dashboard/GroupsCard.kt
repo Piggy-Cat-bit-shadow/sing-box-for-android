@@ -3,6 +3,7 @@ package io.nekohasekai.sfa.compose.screen.dashboard
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.res.stringResource
 import io.nekohasekai.sfa.compose.model.UrlTestDisplay
+import io.nekohasekai.sfa.compose.model.UrlTestResult
 import io.nekohasekai.sfa.compose.model.urlTestDisplay
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -326,11 +327,22 @@ private data class UrlTestPalette(
     val status: StatusColors,
     val neutral: Color,
 ) {
-    fun forDelay(delay: Int): Color = when {
-        delay <= 0 -> neutral
-        delay < 800 -> status.good
-        delay < 1500 -> status.medium
-        else -> status.bad
+    /**
+     * The dot colour of one outbound, in the same three states as the text badge.
+     *
+     * `delay <= 0` alone cannot tell "never tested" from "tested and failed", which is exactly the
+     * distinction the terminal result pair exists for: a timeout carries a completion time and must
+     * read as a failure (error colour), while an untested outbound carries none and stays neutral.
+     */
+    fun forResult(delay: Int, completedAt: Long): Color {
+        val result = UrlTestResult(delay, completedAt)
+        return when {
+            result.isTimeout -> status.bad
+            !result.isSuccess -> neutral
+            delay < 800 -> status.good
+            delay < 1500 -> status.medium
+            else -> status.bad
+        }
     }
 }
 
@@ -479,7 +491,7 @@ private fun GroupDotsGrid(
                     val x = (index % columns) * (dotSizePx + dotSpacingPx)
                     val y = (index / columns) * (dotSizePx + dotSpacingPx)
                     drawRoundRect(
-                        color = palette.forDelay(item.urlTestDelay),
+                        color = palette.forResult(item.urlTestDelay, item.urlTestTime),
                         topLeft = Offset(x, y),
                         size = Size(dotSizePx, dotSizePx),
                         cornerRadius = cornerRadius,
@@ -616,7 +628,7 @@ private fun ProxyChip(
                             text = "${item.urlTestDelay}ms",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = palette.forDelay(item.urlTestDelay),
+                            color = palette.forResult(item.urlTestDelay, item.urlTestTime),
                         )
                         UrlTestDisplay.Timeout -> Text(
                             text = stringResource(R.string.url_test_timeout),

@@ -14,6 +14,7 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
+import io.nekohasekai.sfa.utils.AtomicConfigFile
 import io.nekohasekai.sfa.utils.CommandTarget
 import io.nekohasekai.sfa.utils.ProfileApply
 import io.nekohasekai.sfa.utils.ReloadIdentity
@@ -214,7 +215,7 @@ class DashboardViewModel :
                     return@launch
                 }
 
-                val notes = Libbox.newStandaloneCommandClient().deprecatedNotes
+                val notes = CommandTarget.standaloneClient().deprecatedNotes
                 if (notes.hasNext()) {
                     val notesList = mutableListOf<DashboardUiState.DeprecatedNote>()
                     while (notes.hasNext()) {
@@ -402,7 +403,7 @@ class DashboardViewModel :
                 val file = File(profile.typed.path)
                 var contentChanged = false
                 if (!file.exists() || file.readText() != content) {
-                    file.writeText(content)
+                    AtomicConfigFile.write(file, content)
                     contentChanged = true
                 }
 
@@ -612,12 +613,12 @@ class DashboardViewModel :
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 CommandTarget.standaloneClient().setClashMode(mode)
-                // Update UI state directly without reconnecting
-                withContext(Dispatchers.Main) {
-                    updateState {
-                        copy(selectedClashMode = mode)
-                    }
-                }
+                // No optimistic write. `setClashMode` is Empty -> Empty: it carries no echo of what
+                // the core actually applied, and a core that refuses the mode (the raw configuration
+                // does not list it) answers nothing at all. The UI therefore follows the core's own
+                // `updateClashMode` push, which is the only statement of the running mode; writing
+                // the tapped value here would pin the card to a mode that is not in effect until the
+                // next reconnect. The mature client already had this fix.
             } catch (e: Exception) {
                 sendError(e)
             }

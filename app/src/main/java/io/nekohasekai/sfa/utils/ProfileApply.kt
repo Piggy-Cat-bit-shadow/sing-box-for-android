@@ -5,6 +5,8 @@ import android.util.Log
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.ktx.unwrap
 import java.security.MessageDigest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * One "update profile" action, reported as what actually happened to the running core.
@@ -27,18 +29,23 @@ object ProfileApply {
     /** The kernel's per-provider refresh budget; the whole batch has its own ceiling. */
     const val DEFAULT_REFRESH_TIMEOUT_MS = 15_000L
 
+    /** One apply at a time: two buttons, or a button and the scheduled worker, must not interleave. */
+    private val applyMutex = Mutex()
+
     /** What happened to the configuration document itself. */
     sealed class ConfigVerdict {
-        data class Applied(val revision: String) : ConfigVerdict()
+        data class Applied(
+            val revision: String,
+            /** The caller's expectation was an older instance; the reload still happened. */
+            val expectationWasStale: Boolean = false,
+        ) : ConfigVerdict()
 
         data class Unchanged(val revision: String) : ConfigVerdict()
 
-        /** The document is on disk and the service is not running, so nothing was applied. */
+        /** The document is on disk and the running core was not asked to apply it. */
         data class SavedOnly(val reason: SavedReason) : ConfigVerdict()
 
-        data class Unconfirmed(val status: String) : ConfigVerdict()
-
-        data class Superseded(val revision: String) : ConfigVerdict()
+        data class Unconfirmed(val reason: String) : ConfigVerdict()
 
         data class Mismatch(
             val applied: String,
@@ -54,6 +61,9 @@ object ProfileApply {
 
         /** A different service mode needs a restart, which re-reads the file at start. */
         SERVICE_RESTARTED,
+
+        /** Remote control is active: the local core is not the instance being controlled. */
+        REMOTE_CONTROL,
     }
 
     /** What happened to the remote providers the running instance owns. */
@@ -69,12 +79,17 @@ object ProfileApply {
         val config: ConfigVerdict,
         val providers: ProviderVerdict,
     ) {
-        /** True when the action should be presented as a failure. */
+        /**
+         * True when the action should be presented as a failure.
+         *
+         * `busy` is deliberately NOT a failure: the kernel documents a refresh that races the
+         * provider's own timer as "not an error", and an old core that answers "unsupported" is a
+         * capability answer, not a broken provider. A provider that *failed* is a failure.
+         */
         val isError: Boolean
             get() = when (val config = config) {
                 is ConfigVerdict.Failed,
                 is ConfigVerdict.Unconfirmed,
-                is ConfigVerdict.Superseded,
                 is ConfigVerdict.Mismatch,
                 -> true
 
@@ -82,8 +97,6 @@ object ProfileApply {
                     is ProviderVerdict.Unavailable -> true
                     is ProviderVerdict.Summary ->
                         providers.summary.failed > 0 ||
-                            providers.summary.busy > 0 ||
-                            providers.summary.unknown > 0 ||
                             providers.summary.cancelledProviders > 0 ||
                             providers.summary.partlyApplied
 
@@ -91,12 +104,16 @@ object ProfileApply {
                 }
             }
 
-        /** True when the check mark on the profile card is earned. */
+        /**
+         * True when the check mark on the profile card is earned.
+         *
+         * Only a CONFIRMED apply earns it. "The document did not change" is not a confirmation of
+         * anything: this client cannot ask the core which revision it is serving, so an unchanged
+         * document whose earlier apply was interrupted would otherwise show a check mark for a
+         * configuration the core never loaded.
+         */
         val configSettled: Boolean
-            get() = when (config) {
-                is ConfigVerdict.Applied, is ConfigVerdict.Unchanged -> true
-                else -> false
-            }
+            get() = config is ConfigVerdict.Applied
     }
 
     /** The kernel's revision identity for one configuration document: sha256 hex, first 16 chars. */
@@ -108,7 +125,9 @@ object ProfileApply {
     /**
      * Applies one profile update to the running core and reports both halves.
      *
-     * Runs on an IO dispatcher: every call below is a blocking command-server round trip.
+     * Runs on an IO dispatcher: every call below is a blocking command-server round trip. Calls are
+     * serialized, because two concurrent applies would each write the file and then ask for a
+     * revision the other one already moved past.
      *
      * The order is deliberate and is the whole point of the operation:
      *
@@ -122,41 +141,69 @@ object ProfileApply {
         contentChanged: Boolean,
         expectedRevision: String,
         refreshTimeoutMs: Long = DEFAULT_REFRESH_TIMEOUT_MS,
-    ): Report {
-        var config: ConfigVerdict
-        if (contentChanged) {
-            config =
-                try {
-                    classifyReload(ReloadIdentity.reload(), expectedRevision)
-                } catch (e: Exception) {
-                    ConfigVerdict.Failed(e.message ?: e.toString())
+    ): Report =
+        applyMutex.withLock {
+            if (CommandTarget.isRemote) {
+                // A local profile is not the document the remote box serves. Applying it here would
+                // reload somebody else's instance with our file; the local file is simply saved.
+                return@withLock Report(
+                    ConfigVerdict.SavedOnly(SavedReason.REMOTE_CONTROL),
+                    ProviderVerdict.Skipped("remote control"),
+                )
+            }
+
+            val config: ConfigVerdict =
+                if (!contentChanged) {
+                    ConfigVerdict.Unchanged(expectedRevision)
+                } else {
+                    reload(expectedRevision)
                 }
-        } else {
-            config = ConfigVerdict.Unchanged(expectedRevision)
+
+            val providers =
+                when (config) {
+                    is ConfigVerdict.Applied, is ConfigVerdict.Unchanged -> refreshProviders(refreshTimeoutMs)
+                    is ConfigVerdict.Mismatch -> ProviderVerdict.Skipped("mismatch")
+                    is ConfigVerdict.Unconfirmed -> ProviderVerdict.Skipped("unconfirmed")
+                    is ConfigVerdict.Failed -> ProviderVerdict.Skipped("failed")
+                    is ConfigVerdict.SavedOnly -> ProviderVerdict.Skipped("not applied")
+                }
+
+            Report(config, providers)
         }
 
-        val providers = when (config) {
-            is ConfigVerdict.Applied, is ConfigVerdict.Unchanged -> refreshProviders(refreshTimeoutMs)
-            is ConfigVerdict.Superseded -> ProviderVerdict.Skipped("superseded")
-            is ConfigVerdict.Mismatch -> ProviderVerdict.Skipped("mismatch")
-            is ConfigVerdict.Unconfirmed -> ProviderVerdict.Skipped("unconfirmed")
-            is ConfigVerdict.Failed -> ProviderVerdict.Skipped("failed")
-            is ConfigVerdict.SavedOnly -> ProviderVerdict.Skipped("not running")
-        }
-
-        return Report(config, providers)
+    private fun reload(expectedRevision: String): ConfigVerdict {
+        val readBack =
+            try {
+                ReloadIdentity.reload()
+            } catch (e: Exception) {
+                val message = e.message ?: e.toString()
+                // "The core is not running" is a save, not a failure: the file the next start reads
+                // is the one just written.
+                return if (looksStopped(message)) {
+                    ConfigVerdict.SavedOnly(SavedReason.SERVICE_STOPPED)
+                } else {
+                    ConfigVerdict.Failed(message)
+                }
+            }
+        return classifyReload(readBack, expectedRevision)
     }
 
-    /** Maps a reload read-back onto the revision this update actually wrote. */
+    /**
+     * Maps a reload read-back onto the revision this update actually wrote.
+     *
+     * `stale` is NOT a verdict. The kernel sets it when the instance the caller expected to find had
+     * already been replaced - and it says explicitly that "the reload is still performed". Treating
+     * it as "somebody else superseded this attempt" would skip the provider refresh and refuse the
+     * check mark for a configuration the core did apply, which is the state every service restart
+     * leaves behind: the client only refreshes its remembered instance id after a successful reload,
+     * so the first reload after a restart always looks stale.
+     */
     fun classifyReload(
         readBack: ServiceReloadReadBack,
         expectedRevision: String,
     ): ConfigVerdict {
         if (!readBack.supported || readBack.unconfirmed) {
-            return ConfigVerdict.Unconfirmed(readBack.status)
-        }
-        if (readBack.stale) {
-            return ConfigVerdict.Superseded(readBack.activeRevision)
+            return ConfigVerdict.Unconfirmed(readBack.status.ifEmpty { "unsupported" })
         }
         if (readBack.status == "stopped" || readBack.instanceId.isEmpty()) {
             return ConfigVerdict.Failed("the core stopped instead of applying the profile")
@@ -164,10 +211,15 @@ object ProfileApply {
         if (readBack.activeRevision.isEmpty()) {
             return ConfigVerdict.Failed("the core named no active revision")
         }
-        if (expectedRevision.isNotEmpty() && readBack.activeRevision != expectedRevision) {
+        if (expectedRevision.isEmpty()) {
+            // Without the revision this update wrote there is nothing to compare the answer against,
+            // and "Applied" would claim a confirmation nobody performed.
+            return ConfigVerdict.Unconfirmed("the written revision could not be read")
+        }
+        if (readBack.activeRevision != expectedRevision) {
             return ConfigVerdict.Mismatch(readBack.activeRevision, expectedRevision)
         }
-        return ConfigVerdict.Applied(readBack.activeRevision)
+        return ConfigVerdict.Applied(readBack.activeRevision, readBack.stale)
     }
 
     /**
@@ -195,6 +247,11 @@ object ProfileApply {
         val summary =
             ProviderRefreshSummary.parse(raw)
                 ?: return ProviderVerdict.Unavailable("the answer could not be read")
+        if (!summary.supported) {
+            // A core that predates the RPC answers a capability document, not a refresh report. It
+            // must not be shown as "no remote providers were configured".
+            return ProviderVerdict.Unavailable(summary.reason.ifEmpty { "this core cannot report provider refreshes" })
+        }
         return ProviderVerdict.Summary(summary)
     }
 
@@ -215,8 +272,14 @@ object ProfileApply {
     ): List<String> {
         val configLine =
             when (val config = report.config) {
-                is ConfigVerdict.Applied ->
-                    context.getString(R.string.profile_update_applied, config.revision)
+                is ConfigVerdict.Applied -> {
+                    val applied = context.getString(R.string.profile_update_applied, config.revision)
+                    if (config.expectationWasStale) {
+                        context.getString(R.string.profile_update_applied_stale_expectation, applied)
+                    } else {
+                        applied
+                    }
+                }
 
                 is ConfigVerdict.Unchanged ->
                     context.getString(R.string.profile_update_unchanged)
@@ -228,13 +291,13 @@ object ProfileApply {
 
                         SavedReason.SERVICE_RESTARTED ->
                             context.getString(R.string.profile_update_saved_restart)
+
+                        SavedReason.REMOTE_CONTROL ->
+                            context.getString(R.string.profile_update_saved_remote_control)
                     }
 
                 is ConfigVerdict.Unconfirmed ->
                     context.getString(R.string.profile_update_unconfirmed)
-
-                is ConfigVerdict.Superseded ->
-                    context.getString(R.string.profile_update_superseded)
 
                 is ConfigVerdict.Mismatch ->
                     context.getString(
@@ -281,14 +344,15 @@ object ProfileApply {
                 summary.failed,
                 summary.skipped,
             )
-        if (!summary.partlyApplied) {
+        val unresolved = summary.busy + summary.unknown
+        if (!summary.partlyApplied && unresolved == 0) {
             return base
         }
         return context.getString(
             R.string.provider_refresh_partial,
             base,
             summary.pending,
-            summary.busy + summary.unknown,
+            unresolved,
         )
     }
 }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Date
+import io.nekohasekai.sfa.utils.AtomicConfigFile
 
 class ProfileImportHandler(private val context: Context) {
     sealed class ImportResult {
@@ -236,7 +237,7 @@ class ProfileImportHandler(private val context: Context) {
         val fileID = ProfileManager.nextFileID()
         val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
         val configFile = File(configDirectory, "$fileID.json")
-        configFile.writeText(content.config)
+        AtomicConfigFile.write(configFile, content.config)
         typedProfile.path = configFile.path
 
         // Create profile in database and select it
@@ -264,7 +265,7 @@ class ProfileImportHandler(private val context: Context) {
         val fileID = ProfileManager.nextFileID()
         val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
         val configFile = File(configDirectory, "$fileID.json")
-        configFile.writeText("{}")
+        AtomicConfigFile.write(configFile, "{}")
         typedProfile.path = configFile.path
 
         // Create profile in database and select it
@@ -351,7 +352,7 @@ class ProfileImportHandler(private val context: Context) {
             val fileID = ProfileManager.nextFileID()
             val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
             val configFile = File(configDirectory, "$fileID.json")
-            configFile.writeText(jsonContent)
+            AtomicConfigFile.write(configFile, jsonContent)
             typedProfile.path = configFile.path
 
             // Create profile in database and select it

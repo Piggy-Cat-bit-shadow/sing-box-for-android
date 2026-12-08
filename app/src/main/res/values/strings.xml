@@ -136,6 +136,8 @@
          the pair below is what keeps them from being reported as the same event. -->
     <string name="profile_update_applied">Configuration applied (rev %1$s)</string>
     <string name="profile_update_unchanged">Configuration unchanged</string>
+    <string name="profile_update_applied_stale_expectation">%1$s (the core had already restarted)</string>
+    <string name="profile_update_saved_remote_control">Configuration saved; remote control is active, so the local core was not asked to apply it</string>
     <string name="profile_update_saved_not_running">Configuration saved; the service is not running</string>
     <string name="profile_update_saved_restart">Configuration saved; the service restarted into it</string>
     <string name="profile_update_unconfirmed">The core could not confirm this reload</string>

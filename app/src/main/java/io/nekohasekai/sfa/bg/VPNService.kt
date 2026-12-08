@@ -10,12 +10,10 @@ import android.util.Log
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.toIpPrefix
 import io.nekohasekai.sfa.ktx.toList
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 
 class VPNService :
     VpnService(),
@@ -49,11 +47,16 @@ class VPNService :
     }
 
     override fun onRevoke() {
-        runBlocking {
-            withContext(Dispatchers.Main) {
-                service.onRevoke()
-            }
-        }
+        // `VpnService.onRevoke()` is delivered on the main thread. This used to be wrapped in
+        // `runBlocking { withContext(Dispatchers.Main) { ... } }`, which blocks the main looper and
+        // then asks that same looper to run the work it is waiting for: a self-deadlock (ANR) as
+        // soon as the dispatch is needed. The mature client hit this and removed the hop; this
+        // client inherited the pre-fix shape.
+        //
+        // No hop and no blocking is required: the service's onRevoke only moves it to Stopping and
+        // hands the actual teardown to its own IO coroutine, so it returns immediately on whatever
+        // thread called it.
+        service.onRevoke()
     }
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -68,7 +71,7 @@ class VPNService :
 
         val builder =
             Builder()
-                .setSession("sing-box")
+                .setSession(getString(R.string.app_name))
                 .setMtu(options.mtu)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

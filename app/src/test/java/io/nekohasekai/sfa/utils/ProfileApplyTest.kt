@@ -59,7 +59,29 @@ class ProfileApplyTest {
     }
 
     @Test
-    fun aLateAnswerAgainstAReplacedInstanceIsSuperseded() {
+    fun aStaleExpectationIsStillAnApply() {
+        // The kernel says "stale" when the instance the caller expected had already been replaced,
+        // and it says explicitly that the reload is still performed. Every first reload after a
+        // service restart looks like this, so treating stale as a verdict would refuse the check
+        // mark - and the provider refresh - for a configuration the core did apply.
+        val verdict =
+            ProfileApply.classifyReload(
+                ServiceReloadReadBack(
+                    supported = true,
+                    instanceId = "instance-2",
+                    activeRevision = "44136fa355b3678",
+                    stale = true,
+                ),
+                expectedRevision = "44136fa355b3678",
+            )
+        assertEquals(
+            ProfileApply.ConfigVerdict.Applied("44136fa355b3678", expectationWasStale = true),
+            verdict,
+        )
+    }
+
+    @Test
+    fun aStaleAnswerThatLandedOnAnotherRevisionIsStillAMismatch() {
         val verdict =
             ProfileApply.classifyReload(
                 ServiceReloadReadBack(
@@ -70,7 +92,21 @@ class ProfileApplyTest {
                 ),
                 expectedRevision = "44136fa355b3678",
             )
-        assertTrue(verdict is ProfileApply.ConfigVerdict.Superseded)
+        assertTrue(verdict is ProfileApply.ConfigVerdict.Mismatch)
+    }
+
+    @Test
+    fun aReloadWithoutTheWrittenRevisionIsUnconfirmedNotApplied() {
+        val verdict =
+            ProfileApply.classifyReload(
+                ServiceReloadReadBack(
+                    supported = true,
+                    instanceId = "instance-1",
+                    activeRevision = "44136fa355b3678",
+                ),
+                expectedRevision = "",
+            )
+        assertTrue(verdict is ProfileApply.ConfigVerdict.Unconfirmed)
     }
 
     @Test
@@ -118,15 +154,18 @@ class ProfileApplyTest {
     }
 
     @Test
-    fun appliedAndUnchangedBothEarnTheCheckMark() {
+    fun onlyAConfirmedApplyEarnsTheCheckMark() {
         assertTrue(
             ProfileApply.Report(
                 ProfileApply.ConfigVerdict.Applied("44136fa355b3678"),
                 ProfileApply.ProviderVerdict.Skipped("test"),
             ).configSettled,
         )
+        // "The document did not change" confirms nothing about the RUNNING core: this client cannot
+        // ask which revision it serves, so an interrupted earlier apply would otherwise show a check
+        // mark for a configuration the core never loaded.
         assertTrue(
-            ProfileApply.Report(
+            !ProfileApply.Report(
                 ProfileApply.ConfigVerdict.Unchanged("44136fa355b3678"),
                 ProfileApply.ProviderVerdict.Skipped("test"),
             ).configSettled,
@@ -137,6 +176,29 @@ class ProfileApplyTest {
                 ProfileApply.ProviderVerdict.Skipped("test"),
             ).configSettled,
         )
+    }
+
+    @Test
+    fun aBusyProviderIsNotAFailure() {
+        // The kernel documents a refresh that races the provider's own timer as "not an error".
+        val summary = ProviderRefreshSummary.parse("""{"results":[{"tag":"pp","status":"busy"}]}""")!!
+        val report =
+            ProfileApply.Report(
+                ProfileApply.ConfigVerdict.Applied("44136fa355b3678"),
+                ProfileApply.ProviderVerdict.Summary(summary),
+            )
+        assertTrue(!report.isError)
+    }
+
+    @Test
+    fun aFailedProviderIsAFailure() {
+        val summary = ProviderRefreshSummary.parse("""{"results":[{"tag":"pp","status":"failed"}]}""")!!
+        val report =
+            ProfileApply.Report(
+                ProfileApply.ConfigVerdict.Applied("44136fa355b3678"),
+                ProfileApply.ProviderVerdict.Summary(summary),
+            )
+        assertTrue(report.isError)
     }
 
     @Test

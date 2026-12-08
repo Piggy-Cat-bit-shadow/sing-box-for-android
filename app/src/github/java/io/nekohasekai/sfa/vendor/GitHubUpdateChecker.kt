@@ -66,12 +66,15 @@ class GitHubUpdateChecker : Closeable {
         }
         val metadata = downloadMetadata(release) ?: return null
 
-        val apkAsset = selectAsset(release, metadata)
+        // No compatible asset means there is nothing this device can install. Falling back to the
+        // release page would hand the auto-installer an HTML document with an .apk-shaped intent:
+        // it looks like a downloaded update and fails after the download, far from the cause.
+        val apkAsset = selectAsset(release, metadata) ?: return null
 
         return UpdateInfo(
             versionCode = metadata.versionCode,
             versionName = release.version,
-            downloadUrl = apkAsset?.browserDownloadUrl ?: release.htmlUrl,
+            downloadUrl = apkAsset.browserDownloadUrl,
             releaseUrl = release.htmlUrl,
             releaseNotes = release.body,
             isPrerelease = release.prerelease,

@@ -10,6 +10,7 @@ import io.nekohasekai.sfa.bg.UpdateProfileWork
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.TypedProfile
+import io.nekohasekai.sfa.utils.AtomicConfigFile
 import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -270,7 +271,7 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
 
         // Validate config
         Libbox.checkConfig(configContent)
-        configFile.writeText(configContent)
+        AtomicConfigFile.write(configFile, configContent)
 
         // Create profile in database and select it
         ProfileManager.create(profile, andSelect = true)
@@ -304,7 +305,7 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
         Libbox.checkConfig(content)
         val configContent = content
 
-        configFile.writeText(configContent)
+        AtomicConfigFile.write(configFile, configContent)
 
         // Create profile in database and select it
         ProfileManager.create(profile, andSelect = true)

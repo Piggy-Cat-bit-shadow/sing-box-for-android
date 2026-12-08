@@ -44,6 +44,14 @@ data class ProviderRefreshResult(
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ProviderRefreshSummary(
+    /**
+     * False when the answering core does not implement provider refresh at all. The kernel emits a
+     * capability document in that case (`{"supported":false,"reason":...}`) precisely so an old core
+     * is not mistaken for one with zero providers - the default is true so a real report, which does
+     * not carry the field, keeps decoding as a report.
+     */
+    val supported: Boolean = true,
+    val reason: String = "",
     val results: List<ProviderRefreshResult> = emptyList(),
     val cancelled: Boolean = false,
     @SerialName("box_changed")
@@ -99,7 +107,13 @@ data class ProviderRefreshSummary(
         fun parse(raw: String?): ProviderRefreshSummary? {
             if (raw.isNullOrBlank()) return null
             return runCatching {
-                json.decodeFromString<ProviderRefreshSummary>(raw)
+                // A document that is neither a capability answer nor a batch report is not "a report
+                // with zero providers": an empty JSON object would otherwise decode into a summary
+                // whose every field is a default, and the UI would claim no providers are configured.
+                val element = json.parseToJsonElement(raw)
+                val obj = element as? kotlinx.serialization.json.JsonObject ?: return null
+                if (!obj.containsKey("supported") && !obj.containsKey("results")) return null
+                json.decodeFromJsonElement(ProviderRefreshSummary.serializer(), element)
             }.getOrNull()
         }
     }

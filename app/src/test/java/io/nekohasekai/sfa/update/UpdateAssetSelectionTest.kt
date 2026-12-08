@@ -34,15 +34,25 @@ class UpdateAssetSelectionTest {
     }
 
     @Test
-    fun anX86_64DeviceGetsTheX86_64Apk() {
-        assertEquals("JiejieBox-0.1.60-x86_64.apk", select(abis = listOf("x86_64")))
+    fun aDeviceWhosePrimaryAbiHasNoKernelIsNeverGivenAnotherArchitecture() {
+        // The kernel AAR ships ONE jni/<abi>/libbox.so (arm64-v8a today), so only the device's
+        // PRIMARY ABI decides. An x86_64 emulator advertises arm64-v8a through binary translation;
+        // measured, the arm64 APK installs there and the Go core dies inside libbox.so on first
+        // launch - so falling through to arm64 would be worse than offering nothing.
+        assertNull(select(abis = listOf("x86_64")))
+        assertNull(select(abis = listOf("x86_64", "arm64-v8a")))
+        assertNull(select(abis = listOf("armeabi-v7a", "arm64-v8a")))
+        assertEquals(
+            "JiejieBox-0.1.60-arm64-v8a.apk",
+            select(abis = listOf("arm64-v8a", "armeabi-v7a")),
+        )
     }
 
     @Test
-    fun theDevicesPreferredAbiWinsOverItsFallbackList() {
+    fun theDevicesPreferredAbiWinsAmongTheShippedOnes() {
         assertEquals(
-            "JiejieBox-0.1.60-x86_64.apk",
-            select(abis = listOf("x86_64", "arm64-v8a")),
+            "JiejieBox-0.1.60-arm64-v8a.apk",
+            select(abis = listOf("arm64-v8a", "armeabi-v7a")),
         )
     }
 

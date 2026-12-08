@@ -91,6 +91,31 @@ class ProviderRefreshTest {
         assertNull(ProviderRefreshSummary.parse(null))
         assertNull(ProviderRefreshSummary.parse(""))
         assertNull(ProviderRefreshSummary.parse("not json"))
+        // Neither a capability answer nor a report: an empty object would decode into a summary
+        // whose every field is a default and be shown as "no remote providers configured".
+        assertNull(ProviderRefreshSummary.parse("{}"))
+    }
+
+    @Test
+    fun anOldCoreCapabilityDocumentIsNotAReportWithZeroProviders() {
+        // The kernel emits exactly this for a core without the RPC, precisely so the two are not
+        // confused. It parses, and it says supported=false; the caller must branch on that instead
+        // of reporting "no providers".
+        val summary =
+            ProviderRefreshSummary.parse(
+                """{"supported":false,"reason":"provider refresh is not supported by this core"}""",
+            )
+        assertNotNull(summary)
+        summary!!
+        assertFalse(summary.supported)
+        assertEquals("provider refresh is not supported by this core", summary.reason)
+        assertEquals(0, summary.total)
+    }
+
+    @Test
+    fun aRealReportDefaultsToSupported() {
+        val summary = ProviderRefreshSummary.parse("""{"results":[]}""")!!
+        assertTrue(summary.supported)
     }
 
     @Test

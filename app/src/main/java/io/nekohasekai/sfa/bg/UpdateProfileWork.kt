@@ -13,7 +13,9 @@ import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
+import io.nekohasekai.sfa.utils.AtomicConfigFile
 import io.nekohasekai.sfa.utils.HTTPClient
+import io.nekohasekai.sfa.utils.ProfileApply
 import java.io.File
 import java.util.Date
 import java.util.concurrent.TimeUnit
@@ -62,6 +64,7 @@ class UpdateProfileWork {
     class UpdateTask(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
         override suspend fun doWork(): Result {
             var selectedProfileUpdated = false
+            var selectedProfileFile: File? = null
             val remoteProfiles =
                 ProfileManager.list()
                     .filter { it.typed.type == TypedProfile.Type.Remote && it.typed.autoUpdate }
@@ -78,8 +81,11 @@ class UpdateProfileWork {
                     val content = HTTPClient().use { it.getString(profile.typed.remoteURL, HTTPClient.SUBSCRIPTION_USER_AGENT) }
                     Libbox.checkConfig(content)
                     val file = File(profile.typed.path)
+                    if (profile.id == selectedProfile) {
+                        selectedProfileFile = file
+                    }
                     if (file.readText() != content) {
-                        File(profile.typed.path).writeText(content)
+                        AtomicConfigFile.write(File(profile.typed.path), content)
                         if (profile.id == selectedProfile) {
                             selectedProfileUpdated = true
                         }
@@ -91,9 +97,30 @@ class UpdateProfileWork {
                     success = false
                 }
             }
-            if (selectedProfileUpdated) {
-                runCatching {
-                    Libbox.newStandaloneCommandClient().serviceReload()
+            // One batch, one outcome - the scheduled job has the same obligation as the button on
+            // the dashboard. A document that did not change can still be serving a different node
+            // list, so the providers are refreshed either way; a document that DID change is applied
+            // with its revision identity first, exactly once, and the refresh follows only after the
+            // core confirms it is serving that revision.
+            //
+            // The worker keeps its own failure contract: a download or validation failure is what
+            // makes it retry. An apply that could not be confirmed is logged, not retried - the next
+            // run is the retry, and a worker that retried on an unreachable command socket would
+            // hammer it.
+            if (Settings.startedByUser) {
+                selectedProfileFile?.let { file ->
+                    val expected =
+                        runCatching { ProfileApply.revisionOf(file.readText()) }
+                            .getOrNull()
+                            .orEmpty()
+                    runCatching {
+                        val report = ProfileApply.apply(selectedProfileUpdated, expected)
+                        if (report.isError) {
+                            Log.w(TAG, "apply selected profile after scheduled update: ${report.config} / ${report.providers}")
+                        }
+                    }.onFailure {
+                        Log.e(TAG, "apply selected profile after scheduled update", it)
+                    }
                 }
             }
             return if (success) {

@@ -18,6 +18,18 @@ object UpdateAssetSelection {
     /** The product floor. API 23 and below is a negative control, not a supported track. */
     const val MIN_SUPPORTED_API = 24
 
+    /**
+     * The ABIs whose APK actually contains a kernel.
+     *
+     * `app/build.gradle.kts` splits the APK into four ABIs plus a universal one, but the kernel AAR
+     * carries ONE `jni/<abi>/libbox.so` - today only arm64-v8a. An APK selected for any other ABI
+     * would install and then fail to load the core, which is exactly the failure the ABI match was
+     * supposed to prevent. ABI selection is therefore intersection with this set, not "the device
+     * prefers it": the set grows when the release matrix ships a native AAR per ABI, and the
+     * universal APK stays excluded for the same reason.
+     */
+    val SHIPPED_ABIS = setOf("arm64-v8a")
+
     /** Product brand prefix of every APK this product publishes. */
     const val ASSET_PREFIX = "JiejieBox-"
 
@@ -47,10 +59,13 @@ object UpdateAssetSelection {
                     !name.contains("legacy")
             }
         if (candidates.isEmpty()) return null
-        for (abi in supportedAbis) {
-            val exact = candidates.firstOrNull { it.endsWith("-$abi.apk") }
-            if (exact != null) return exact
-        }
+        // Only the device's PRIMARY ABI is considered. Falling through to a lower-priority ABI would
+        // pick the arm64 APK on an x86_64 emulator that advertises arm64-v8a through binary
+        // translation - measured: that APK installs and the Go core dies inside libbox.so on the
+        // first launch. "Nothing compatible" is the honest answer there.
+        val primaryAbi = supportedAbis.firstOrNull() ?: return null
+        if (primaryAbi !in SHIPPED_ABIS) return null
+        return candidates.firstOrNull { it.endsWith("-$primaryAbi.apk") }
         // No universal fallback, deliberately. The universal APK merges the Java libraries of every
         // ABI, but the kernel ships ONE libbox.so per AAR, so a universal APK built from the arm64
         // AAR has no x86_64 native library inside it: offering it to a device whose ABI is not
