@@ -50,13 +50,19 @@ object UpdateAssetSelection {
     ): String? {
         if (sdkInt < MIN_SUPPORTED_API) return null
         if (versionCode <= 0) return null
+        // Flavor exclusion is case-insensitive on purpose. The variants are `play`, `other` and
+        // `otherLegacy` (see app/build.gradle.kts), and the asset naming follows the FLAVOR, so a
+        // release carries `...-otherLegacy-arm64-v8a.apk`. A case-sensitive `contains("legacy")`
+        // does not match that string, which would have offered an API 21 legacy artifact to an API
+        // 24+ device as a regular update. The test that pinned the old behaviour used the lowercase
+        // `legacy-android-5` spelling, so it could not see the difference.
         val candidates =
             assetNames.filter { name ->
+                val normalized = name.lowercase()
                 name.startsWith(ASSET_PREFIX) &&
                     name.endsWith(".apk") &&
-                    !name.contains("-play-") &&
-                    !name.contains("play") &&
-                    !name.contains("legacy")
+                    !normalized.contains("play") &&
+                    !normalized.contains("legacy")
             }
         if (candidates.isEmpty()) return null
         // Only the device's PRIMARY ABI is considered. Falling through to a lower-priority ABI would
@@ -65,12 +71,11 @@ object UpdateAssetSelection {
         // first launch. "Nothing compatible" is the honest answer there.
         val primaryAbi = supportedAbis.firstOrNull() ?: return null
         if (primaryAbi !in SHIPPED_ABIS) return null
-        return candidates.firstOrNull { it.endsWith("-$primaryAbi.apk") }
         // No universal fallback, deliberately. The universal APK merges the Java libraries of every
         // ABI, but the kernel ships ONE libbox.so per AAR, so a universal APK built from the arm64
         // AAR has no x86_64 native library inside it: offering it to a device whose ABI is not
         // published would download an APK that installs and then fails to load the core. "Nothing
         // compatible is published" is the honest answer, and the caller shows the release page.
-        return null
+        return candidates.firstOrNull { it.endsWith("-$primaryAbi.apk") }
     }
 }

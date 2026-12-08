@@ -34,6 +34,27 @@ class UpdateAssetSelectionTest {
     }
 
     @Test
+    fun theVariantNamesAreMatchedRegardlessOfCase() {
+        // The flavor is `otherLegacy`, so the asset is `...-otherLegacy-arm64-v8a.apk`. The previous
+        // predicate tested `contains("legacy")`, which does not match that spelling: an API 21
+        // legacy artifact would have been offered to an API 24+ arm64 device as a regular update.
+        // The old test only used the lowercase `legacy-android-5` form, so it could not tell.
+        val mixedCase =
+            listOf(
+                "JiejieBox-0.1.60-otherLegacy-arm64-v8a.apk",
+                "JiejieBox-0.1.60-other-arm64-v8a.apk",
+            )
+        assertEquals(
+            "JiejieBox-0.1.60-other-arm64-v8a.apk",
+            select(assets = mixedCase),
+        )
+        // A release that carries ONLY the legacy artifact selects nothing, instead of the legacy APK.
+        assertNull(select(assets = listOf("JiejieBox-0.1.60-otherLegacy-arm64-v8a.apk")))
+        // Play assets are excluded by the same case-insensitive rule.
+        assertNull(select(assets = listOf("JiejieBox-0.1.60-Play-arm64-v8a.apk")))
+    }
+
+    @Test
     fun aDeviceWhosePrimaryAbiHasNoKernelIsNeverGivenAnotherArchitecture() {
         // The kernel AAR ships ONE jni/<abi>/libbox.so (arm64-v8a today), so only the device's
         // PRIMARY ABI decides. An x86_64 emulator advertises arm64-v8a through binary translation;
