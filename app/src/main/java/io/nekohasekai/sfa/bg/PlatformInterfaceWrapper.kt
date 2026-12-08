@@ -135,11 +135,15 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     }
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        DefaultNetworkMonitor.setListener(listener)
+        // Keyed by the listener's identity: the core hands the SAME object back to the close, which is
+        // what makes the removal unambiguous when two cores hand over.
+        DefaultNetworkMonitor.startListener(listener)
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        DefaultNetworkMonitor.setListener(null)
+        // Removes only THIS listener. `setListener(null)` used to clear the process-wide registration,
+        // so a stopping core's teardown could silence the core that had just taken over.
+        DefaultNetworkMonitor.stopListener(listener)
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
