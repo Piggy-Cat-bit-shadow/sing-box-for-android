@@ -9,11 +9,14 @@ import androidx.lifecycle.viewModelScope
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.UpdateProfileWork
+import io.nekohasekai.sfa.compose.base.GlobalEventBus
+import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.utils.HTTPClient
+import io.nekohasekai.sfa.utils.ProfileApply
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -280,13 +283,20 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
 
-                // Reload service if needed
-                if (selectedProfileUpdated) {
-                    try {
-                        Libbox.newStandaloneCommandClient().serviceReload()
-                    } catch (e: Exception) {
-                        // Service reload errors are not critical
+                // Apply to the running core when this profile is the one it serves. The core is
+                // asked for the revision it now runs, and its remote providers are refreshed even
+                // when the document is byte-identical: a subscription can hand out new nodes
+                // without changing the file it is imported into.
+                if (profile.id == Settings.selectedProfile) {
+                    val expected =
+                        runCatching { ProfileApply.revisionOf(File(profile.typed.path).readText()) }
+                            .getOrNull()
+                            .orEmpty()
+                    val report = ProfileApply.apply(selectedProfileUpdated, expected)
+                    if (report.isError) {
+                        _uiState.update { it.copy(isUpdating = false, showUpdateSuccess = false) }
                     }
+                    runCatching { GlobalEventBus.emit(UiEvent.ProfileUpdateReported(report)) }
                 }
             } catch (e: Exception) {
                 _uiState.update {

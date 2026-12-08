@@ -15,6 +15,8 @@ import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
+import io.nekohasekai.sfa.utils.ProfileApply
+import io.nekohasekai.sfa.utils.ReloadIdentity
 import io.nekohasekai.sfa.utils.HTTPClient
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import kotlinx.coroutines.Dispatchers
@@ -293,7 +295,9 @@ class DashboardViewModel :
     private suspend fun applySelectedProfile() {
         if (_serviceStatus.value != Status.Started) return
         if (Settings.detectServiceMode() == Settings.serviceMode) {
-            Libbox.newStandaloneCommandClient().serviceReload()
+            // The reload carries its own request identity and reads back the instance it left
+            // running; a core without the RPC still reloads and says it cannot confirm it.
+            ReloadIdentity.reload()
             return
         }
         BoxService.stop()
@@ -304,6 +308,46 @@ class DashboardViewModel :
             delay(100L)
         }
         sendGlobalEvent(UiEvent.RequestStartService)
+    }
+
+    /**
+     * Applies one profile update to the running core and reports what the core did with it.
+     *
+     * The service-mode branch keeps its old shape: a changed mode cannot be reloaded into, so the
+     * service is restarted and re-reads the file at start. Everything else goes through
+     * [ProfileApply], which asks the kernel for the applied revision and then refreshes the remote
+     * providers - including when the document itself did not change, because a subscription whose
+     * bytes are identical can still be serving a different node list.
+     */
+    private suspend fun applyProfileUpdate(
+        contentChanged: Boolean,
+        contentFile: File,
+    ): ProfileApply.Report {
+        if (_serviceStatus.value != Status.Started) {
+            return ProfileApply.Report(
+                ProfileApply.ConfigVerdict.SavedOnly(ProfileApply.SavedReason.SERVICE_STOPPED),
+                ProfileApply.ProviderVerdict.Skipped("service stopped"),
+            )
+        }
+        if (Settings.detectServiceMode() != Settings.serviceMode) {
+            BoxService.stop()
+            for (i in 0 until 30) {
+                if (_serviceStatus.value == Status.Stopped) {
+                    break
+                }
+                delay(100L)
+            }
+            sendGlobalEvent(UiEvent.RequestStartService)
+            return ProfileApply.Report(
+                ProfileApply.ConfigVerdict.SavedOnly(ProfileApply.SavedReason.SERVICE_RESTARTED),
+                ProfileApply.ProviderVerdict.Skipped("service restarted"),
+            )
+        }
+        val expectedRevision =
+            runCatching { ProfileApply.revisionOf(contentFile.readText()) }
+                .getOrNull()
+                .orEmpty()
+        return ProfileApply.apply(contentChanged, expectedRevision)
     }
 
     fun editProfile(profile: Profile) {
@@ -366,21 +410,30 @@ class DashboardViewModel :
                 profile.typed.lastUpdated = Date()
                 ProfileManager.update(profile)
 
-                if (contentChanged && profile.id == Settings.selectedProfile) {
-                    try {
-                        applySelectedProfile()
-                    } catch (e: Exception) {
-                        sendError(e)
+                // Apply to the running core only when this is the profile the core serves. A
+                // subscription update is a file write; whether the running instance moved to it is
+                // a separate question the core has to answer.
+                val report =
+                    if (profile.id == Settings.selectedProfile) {
+                        applyProfileUpdate(contentChanged, file)
+                    } else {
+                        null
                     }
-                }
 
                 // Reload profiles
                 loadProfiles()
 
-                // Show success state
+                // Show success state only when the core settled on this document.
+                val settled = report?.configSettled ?: true
                 withContext(Dispatchers.Main) {
-                    updateState { copy(updatingProfileId = null, updatedProfileId = profile.id) }
+                    updateState {
+                        copy(
+                            updatingProfileId = null,
+                            updatedProfileId = profile.id.takeIf { settled },
+                        )
+                    }
                 }
+                report?.let { sendGlobalEvent(UiEvent.ProfileUpdateReported(it)) }
 
                 // Clear success state after delay
                 withContext(Dispatchers.Main) {

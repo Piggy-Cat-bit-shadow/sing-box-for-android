@@ -149,6 +149,7 @@ import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.ktx.launchCustomTab
 import io.nekohasekai.sfa.update.UpdateState
 import io.nekohasekai.sfa.utils.ReloadIdentity
+import io.nekohasekai.sfa.utils.ProfileApply
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import io.nekohasekai.sfa.vendor.Vendor
 import kotlinx.coroutines.Dispatchers
@@ -1008,6 +1009,18 @@ class MainActivity :
                     is UiEvent.Navigate -> {
                         navController.navigate(event.route) {
                             launchSingleTop = true
+                        }
+                    }
+
+                    is UiEvent.ProfileUpdateReported -> {
+                        val lines = ProfileApply.describe(this@MainActivity, event.report)
+                        if (lines.isNotEmpty()) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    message = lines.joinToString("\n"),
+                                    duration = androidx.compose.material3.SnackbarDuration.Long,
+                                )
+                            }
                         }
                     }
 

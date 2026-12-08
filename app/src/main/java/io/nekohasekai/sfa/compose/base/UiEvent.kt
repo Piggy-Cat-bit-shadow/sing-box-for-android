@@ -1,5 +1,6 @@
 package io.nekohasekai.sfa.compose.base
 
+import io.nekohasekai.sfa.utils.ProfileApply
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -10,6 +11,13 @@ import kotlinx.coroutines.flow.asSharedFlow
  */
 sealed class UiEvent {
     data class ErrorMessage(val message: String) : UiEvent()
+
+    /**
+     * The outcome of one profile update, as the core reported it. A snackbar is the right surface for
+     * this: it is transient like the action, and an error dialog would block the list the user is
+     * working in when only one provider of several failed.
+     */
+    data class ProfileUpdateReported(val report: ProfileApply.Report) : UiEvent()
 
     data class OpenUrl(val url: String) : UiEvent()
 

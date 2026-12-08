@@ -132,6 +132,22 @@
     <string name="no_profiles">No profiles configured</string>
     <string name="add_profile">Add Profile</string>
     <string name="update_profile">Update profile</string>
+    <!-- What the core said about one profile update. "Saved" and "applied" are different facts and
+         the pair below is what keeps them from being reported as the same event. -->
+    <string name="profile_update_applied">Configuration applied (rev %1$s)</string>
+    <string name="profile_update_unchanged">Configuration unchanged</string>
+    <string name="profile_update_saved_not_running">Configuration saved; the service is not running</string>
+    <string name="profile_update_saved_restart">Configuration saved; the service restarted into it</string>
+    <string name="profile_update_unconfirmed">The core could not confirm this reload</string>
+    <string name="profile_update_superseded">A newer instance replaced this reload</string>
+    <string name="profile_update_revision_mismatch">The running configuration is rev %1$s, not the rev %2$s just written</string>
+    <string name="profile_update_failed">Applying the configuration failed: %1$s</string>
+    <string name="provider_refresh_summary">Providers: %1$d published, %2$d unchanged, %3$d failed, %4$d skipped</string>
+    <string name="provider_refresh_partial">%1$s; %2$d pending a restart and %3$d unresolved</string>
+    <string name="provider_refresh_none">No remote providers configured</string>
+    <string name="provider_refresh_box_changed">The core instance was replaced during the provider refresh</string>
+    <string name="provider_refresh_cancelled">The provider refresh was cancelled</string>
+    <string name="provider_refresh_unavailable">Provider refresh unavailable: %1$s</string>
     <string name="import_remote_profile">Import remote profile</string>
     <string name="import_remote_profile_message">Are you sure to import remote profile %1$s? You will connect to %2$s to download the configuration.</string>
     <string name="import_from_file_description">Import configuration from a local file</string>
