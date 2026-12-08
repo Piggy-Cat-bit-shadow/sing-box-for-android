@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.utils
 
 import android.content.Context
+import android.util.Log
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.ktx.unwrap
 import java.security.MessageDigest
@@ -21,6 +22,8 @@ import java.security.MessageDigest
  * make visible instead of silently doing nothing.
  */
 object ProfileApply {
+    private const val TAG = "ProfileApply"
+
     /** The kernel's per-provider refresh budget; the whole batch has its own ceiling. */
     const val DEFAULT_REFRESH_TIMEOUT_MS = 15_000L
 
@@ -181,12 +184,14 @@ object ProfileApply {
                     .unwrap
             } catch (e: Exception) {
                 val message = e.message ?: e.toString()
+                Log.w(TAG, "refreshRemoteProviders failed: $message")
                 return if (looksStopped(message)) {
                     ProviderVerdict.Skipped("not running")
                 } else {
                     ProviderVerdict.Unavailable(message)
                 }
             }
+        Log.d(TAG, "refreshRemoteProviders -> $raw")
         val summary =
             ProviderRefreshSummary.parse(raw)
                 ?: return ProviderVerdict.Unavailable("the answer could not be read")

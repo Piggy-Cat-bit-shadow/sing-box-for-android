@@ -173,12 +173,17 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.nekohasekai.sfa"
+        // The product identity. The SOURCE namespace stays io.nekohasekai.sfa on purpose: AIDL,
+        // JNI, the Xposed entry lists and the privileged helpers are keyed by the source package,
+        // and renaming them would break every contract that is not user-visible. Only the installed
+        // application id changes, which is what lets JiejieBox coexist with the original SFA and
+        // with Satelite.
+        applicationId = "io.github.piggycatbitshadow.jiejiebox"
         minSdk = 24
         targetSdk = 37
         versionCode = getVersionProps("VERSION_CODE").toInt()
         versionName = getVersionProps("VERSION_NAME")
-        base.archivesName.set("SFA-${versionName}")
+        base.archivesName.set("JiejieBox-${versionName}")
 
         // Which kernel revision this APK carries. "unknown" means no libbox.provenance was present
         // at configuration time (a local build without a kernel artifact); the gate below refuses

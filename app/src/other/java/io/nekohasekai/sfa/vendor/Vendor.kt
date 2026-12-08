@@ -97,7 +97,13 @@ object Vendor : VendorInterface {
 
     override val hasCustomUpdate = true
 
-    override val updateSources = listOf(UpdateSource.GITHUB, UpdateSource.FDROID)
+    // JiejieBox is not distributed on F-Droid, so that source could only ever answer "no update"
+    // (the mirror lookup is keyed by this application id). Offering it would be a dead switch; the
+    // remaining source is the release channel the product actually ships from.
+    //
+    // The FDROID branch below is kept on purpose: a stored setting from an older build still parses,
+    // and it then degrades to "nothing to offer" instead of crashing on an unknown enum value.
+    override val updateSources = listOf(UpdateSource.GITHUB)
 
     override fun checkUpdateAsync(): UpdateInfo? = when (UpdateSource.fromString(Settings.updateSource)) {
         UpdateSource.FDROID -> checkFDroidUpdate(Application.application)

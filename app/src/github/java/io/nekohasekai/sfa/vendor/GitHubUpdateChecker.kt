@@ -14,8 +14,23 @@ import java.io.Closeable
 
 class GitHubUpdateChecker : Closeable {
     companion object {
-        private const val RELEASES_URL = "https://api.github.com/repos/SagerNet/sing-box/releases"
-        private const val METADATA_FILENAME = "SFA-version-metadata.json"
+        // JiejieBox releases ship the ACCOUNT's own artifacts: the kernel repository is the release
+        // channel for the Android client (its release job stages the AARs AND the APKs), so pointing
+        // this at SagerNet would offer the user an upstream build that is a different product.
+        private const val RELEASES_URL = "https://api.github.com/repos/Piggy-Cat-bit-shadow/JiejieBox/releases"
+        private const val METADATA_FILENAME = "JiejieBox-version-metadata.json"
+
+        // Which APK asset belongs to this device. The release matrix is one APK per native ABI for
+        // API 24+, and the asset name carries the ABI: "JiejieBox-<version>-<abi>.apk".
+        //
+        // The former rule was a single boolean (`SDK_INT < 23`) plus a substring test for
+        // "legacy-android-5", which cannot express a two-ABI matrix at all: with four or five APKs
+        // in one release, `find {}` returned whichever matched first, so an arm64 device could be
+        // handed the armeabi-v7a or the x86_64 build and the install would fail on ABI, not on
+        // version. API 23 is now simply below the product floor: it is a negative control, not a
+        // track, because the legacy (API 21) line is not shipped this round.
+        private const val MIN_SUPPORTED_API = 24
+        private const val ASSET_PREFIX = "JiejieBox-"
     }
 
     private val client = Libbox.newHTTPClient().apply {
@@ -52,12 +67,7 @@ class GitHubUpdateChecker : Closeable {
         }
         val metadata = downloadMetadata(release) ?: return null
 
-        val isLegacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
-        val apkAsset = release.assets.find { asset ->
-            asset.name.endsWith(".apk") &&
-                !asset.name.contains("play") &&
-                asset.name.contains("legacy-android-5") == isLegacy
-        }
+        val apkAsset = selectAsset(release, metadata)
 
         return UpdateInfo(
             versionCode = metadata.versionCode,
@@ -68,6 +78,35 @@ class GitHubUpdateChecker : Closeable {
             isPrerelease = release.prerelease,
             fileSize = apkAsset?.size ?: 0,
         )
+    }
+
+    /**
+     * Picks the one APK this device can install, or null when the release does not carry it.
+     *
+     * A missing asset returns null so the caller falls back to the release page instead of handing
+     * the user an artifact for another architecture. The decision is made on the device's supported
+     * ABI list (most preferred first) and on the product floor, which is what makes an API 23 device
+     * - and an ABI the release does not ship - a refusal rather than a wrong download.
+     */
+    private fun selectAsset(release: GitHubRelease, metadata: VersionMetadata): GitHubAsset? {
+        if (Build.VERSION.SDK_INT < MIN_SUPPORTED_API) return null
+        val supported = Build.SUPPORTED_ABIS.toList()
+        val candidates =
+            release.assets.filter { asset ->
+                asset.name.startsWith(ASSET_PREFIX) &&
+                    asset.name.endsWith(".apk") &&
+                    !asset.name.contains("play") &&
+                    !asset.name.contains("legacy") &&
+                    metadata.versionCode > 0
+            }
+        if (candidates.isEmpty()) return null
+        for (abi in supported) {
+            val exact = candidates.firstOrNull { it.name.contains(abi) }
+            if (exact != null) return exact
+        }
+        // The split-per-ABI release is the shipping shape; the universal APK is only a fallback for
+        // a device whose preferred ABI is not listed separately.
+        return candidates.firstOrNull { it.name.contains("universal") }
     }
 
     private fun downloadMetadata(release: GitHubRelease): VersionMetadata? {

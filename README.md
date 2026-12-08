@@ -1,9 +1,22 @@
-# SFA
+# JiejieBox for Android
 
-Experimental Android client for sing-box, the universal proxy platform.
+The JiejieBox Android client (`io.github.piggycatbitshadow.jiejiebox`), built on the
+[sing-box-for-android](https://github.com/SagerNet/sing-box-for-android) client and packaged with the
+JiejieBox kernel instead of an upstream core.
+
+It is a separate product from upstream SFA and from Satelite, the older JiejieBox Android client. It
+installs and runs alongside both, and it does not import either one's data.
+
+## Releases and updates
+
+APKs are published from the JiejieBox kernel's GitHub Releases
+([Piggy-Cat-bit-shadow/JiejieBox](https://github.com/Piggy-Cat-bit-shadow/JiejieBox/releases)); the
+in-app update checker reads that release channel, not an upstream one.
 
 ## Documentation
 
+The upstream client documentation still describes the UI this client is built from, and is the
+reference for anything this repository does not override:
 https://sing-box.sagernet.org/installation/clients/sfa/
 
 ## License
