@@ -21,14 +21,15 @@ object UpdateAssetSelection {
     /**
      * The ABIs whose APK actually contains a kernel.
      *
-     * `app/build.gradle.kts` splits the APK into four ABIs plus a universal one, but the kernel AAR
-     * carries ONE `jni/<abi>/libbox.so` - today only arm64-v8a. An APK selected for any other ABI
-     * would install and then fail to load the core, which is exactly the failure the ABI match was
-     * supposed to prevent. ABI selection is therefore intersection with this set, not "the device
-     * prefers it": the set grows when the release matrix ships a native AAR per ABI, and the
-     * universal APK stays excluded for the same reason.
+     * `app/build.gradle.kts` splits the APK into four ABIs plus a universal one, but the kernel is
+     * packaged for two of them: arm64-v8a (the AAR dependency) and x86_64 (its `jni/x86_64/libbox.so`
+     * extracted from a second AAR, because one AAR graph cannot carry two sets of libbox.* classes).
+     * The other two ABIs build an APK with no `libbox.so` at all. An APK selected for an ABI with no
+     * kernel would install and then fail to load the core, which is exactly the failure the ABI match
+     * was supposed to prevent. ABI selection is therefore intersection with this set, not "the device
+     * prefers it", and the universal APK stays excluded for the same reason.
      */
-    val SHIPPED_ABIS = setOf("arm64-v8a")
+    val SHIPPED_ABIS = setOf("arm64-v8a", "x86_64")
 
     /** Product brand prefix of every APK this product publishes. */
     const val ASSET_PREFIX = "JiejieBox-"

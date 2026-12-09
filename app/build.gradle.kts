@@ -150,6 +150,16 @@ fun aarContains(aar: File, needle: String): Boolean {
 val libboxAar = file("libs/libbox.aar")
 val libboxLegacyAar = file("libs/libbox-legacy.aar")
 val libboxProvenanceFile = file("libs/libbox.provenance")
+// The second ABI, when the release matrix ships one. It cannot be a dependency: its libbox.* classes
+// duplicate the first AAR's, and AGP refuses that (checkOtherDebugDuplicateClasses). Only its native
+// payload is used, extracted next to the generated jniLibs so the APK keeps one set of classes and
+// gets one libbox.so per ABI.
+val libboxX8664Aar = file("libs/libbox-x86_64.aar")
+val libboxX8664LegacyAar = file("libs/libbox-legacy-x86_64.aar")
+val x8664MainJniDir = layout.buildDirectory.dir("generated/libbox-x86_64/main/jniLibs")
+val x8664LegacyJniDir = layout.buildDirectory.dir("generated/libbox-x86_64/legacy/jniLibs")
+// Declared before the android block on purpose: the source sets below resolve them, and a
+// Kotlin script's top-level vals run in order.
 val libboxLockFile = rootProject.file("libbox.lock.properties")
 
 val libboxProvenance: Map<String, String> = readKeyValueFile(libboxProvenanceFile)
@@ -233,14 +243,20 @@ android {
         getByName("play") {
             java.directories.add("src/minApi24/java")
             aidl.directories.add("src/minApi24/aidl")
+            // The x86_64 payload comes from its own AAR (see extractX8664Libbox): the AAR graph can
+            // carry only one set of libbox.* classes, so the second ABI contributes native code only.
+            // A plain File, because the Android SourceSet API refuses a Provider.
+            jniLibs.srcDir(x8664MainJniDir.get().asFile)
         }
         getByName("other") {
             java.directories.addAll(listOf("src/minApi24/java", "src/github/java"))
             aidl.directories.add("src/minApi24/aidl")
+            jniLibs.srcDir(x8664MainJniDir.get().asFile)
         }
         getByName("otherLegacy") {
             java.directories.addAll(listOf("src/minApi21/java", "src/github/java"))
             aidl.directories.add("src/minApi24/aidl")
+            jniLibs.srcDir(x8664LegacyJniDir.get().asFile)
         }
     }
 
@@ -271,6 +287,15 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        getByName("main") {
+            // The x86_64 payload is extracted from its own AAR (see extractX8664Libbox): the AAR graph
+            // can carry only one set of libbox.* classes, so the second ABI contributes native code
+            // and nothing else. An empty directory is harmless.
+            // A plain File: the Android SourceSet API refuses a Provider (it cannot tell generated from static).\n            jniLibs.srcDir(layout.buildDirectory.dir("generated/libbox-x86_64/jniLibs").get().asFile)
+        }
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -279,6 +304,11 @@ android {
 
     lint {
         fatal += "NewApi"
+    }
+
+    // The extraction feeds mergeJniLibFolders, so it has to run before any packaging task.
+    tasks.matching { it.name.startsWith("merge") && it.name.contains("JniLibFolders") }.configureEach {
+        dependsOn(extractX8664Libbox)
     }
 
     applicationVariants.configureEach {
@@ -514,11 +544,46 @@ dependencies {
 // optional file), and the gate must not break an IDE sync. Once an AAR IS packaged, every check is
 // fatal.
 // ---------------------------------------------------------------------------
+// Copies jni/x86_64/libbox.so out of the x86_64 AARs into a generated jniLibs directory.
+//
+// A Gradle `Copy`-free implementation on purpose: an AAR is a zip, and the file has to be named
+// libbox.so inside lib/x86_64/ or the loader will not find it. Doing this in a task keeps the AAR in
+// app/libs as the single source of the bytes, so the digest check below and the packaged .so cannot
+// drift apart.
+val extractX8664Libbox = tasks.register("extractX8664Libbox") {
+    group = "build"
+    description = "Extract jni/x86_64/libbox.so from the x86_64 kernel AARs, one directory per variant"
+    inputs.files(libboxX8664Aar, libboxX8664LegacyAar).optional()
+    outputs.dirs(x8664MainJniDir, x8664LegacyJniDir)
+
+    doLast {
+        // The two variants carry DIFFERENT native code (the legacy profile drops with_naive_outbound
+        // and the rest), so they cannot share one directory: whichever was extracted last would win
+        // for every flavor. Each flavor gets the payload its AAR dependency would have provided.
+        fun extract(aar: java.io.File, into: File) {
+            val target = File(into, "x86_64")
+            target.mkdirs()
+            if (!aar.isFile) return
+            ZipFile(aar).use { archive ->
+                val entry = archive.getEntry("jni/x86_64/libbox.so")
+                    ?: throw GradleException("no x86_64 payload inside ${aar.name}")
+                archive.getInputStream(entry).use { input ->
+                    File(target, "libbox.so").outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            logger.lifecycle("extractX8664Libbox: ${aar.name} -> ${File(target, "libbox.so")}")
+        }
+        extract(libboxX8664Aar, x8664MainJniDir.get().asFile)
+        extract(libboxX8664LegacyAar, x8664LegacyJniDir.get().asFile)
+    }
+}
+
 val verifyLibboxProvenance = tasks.register("verifyLibboxProvenance") {
     group = "verification"
     description = "Assert every packaged libbox AAR is the kernel build its provenance records"
     inputs.file(libboxAar).withPropertyName("libboxAar").optional()
     inputs.file(libboxLegacyAar).withPropertyName("libboxLegacyAar").optional()
+    inputs.files(libboxX8664Aar, libboxX8664LegacyAar).optional()
     inputs.file(libboxProvenanceFile).withPropertyName("libboxProvenance").optional()
     inputs.file(libboxLockFile).withPropertyName("libboxLock").optional()
 
@@ -584,6 +649,38 @@ val verifyLibboxProvenance = tasks.register("verifyLibboxProvenance") {
                     "the naive outbound (it is the build without Cronet); a legacy AAR that does is a main build " +
                     "renamed. Lineage: $legacyTags",
             )
+        }
+
+        // The second ABI, when the release ships one. Its bytes are pinned by their own keys, so a
+        // rotation of one ABI cannot silently validate the other; declaring the keys without staging
+        // the AAR - or the reverse - is a build error rather than a silently arm64-only release.
+        val x8664 = listOf(libboxX8664Aar, libboxX8664LegacyAar).filter { it.isFile }
+        val x8664Keys = listOf("libboxX8664Sha256", "libboxLegacyX8664Sha256")
+        val declared = x8664Keys.filter { !lock[it].orEmpty().isEmpty() }
+        if (x8664.isNotEmpty() && declared.size != x8664Keys.size) {
+            throw GradleException(
+                "x86_64 AARs are staged but libbox.lock.properties records only ${declared.size} of the " +
+                    "two ABI digests ($x8664Keys); the release matrix cannot be half-pinned.",
+            )
+        }
+        if (x8664.isEmpty() && declared.isNotEmpty()) {
+            throw GradleException(
+                "libbox.lock.properties pins x86_64 (${declared.joinToString(", ")}) but app/libs has no " +
+                    "x86_64 AAR; an update offered for that ABI would install an APK with no kernel.",
+            )
+        }
+        for (aar in x8664) {
+            val key = if (aar.name.contains("legacy")) "libboxLegacyX8664Sha256" else "libboxX8664Sha256"
+            val expected = lock[key].orEmpty()
+            val actual = sha256Of(aar)
+            if (!expected.equals(actual, ignoreCase = true)) {
+                throw GradleException(
+                    "${aar.name} is not the x86_64 bytes this client records.\n" +
+                        "libbox.lock.properties $key : $expected\n" +
+                        "app/libs/${aar.name} sha256        : $actual",
+                )
+            }
+            logger.lifecycle("verifyLibboxProvenance: ${aar.name} sha256 matches libbox.lock.properties")
         }
 
         val lockCommit = lock["coreCommit"].orEmpty()

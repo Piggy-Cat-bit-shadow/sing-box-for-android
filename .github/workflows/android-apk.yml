@@ -187,6 +187,29 @@ jobs:
           cp "$dest/legacy/libbox-legacy.aar" app/libs/libbox-legacy.aar
           cp "$dest/records/libbox.provenance" app/libs/libbox.provenance
 
+          # The second kernel ABI, when the lock pins one. Its AARs are staged under their own names
+          # because they cannot be dependencies (they carry the same libbox.* classes as the first
+          # pair); build.gradle.kts extracts jni/x86_64/libbox.so from them into a generated jniLibs
+          # directory. A lock with the keys and no AAR - or the reverse - fails the provenance gate.
+          lock=libbox.lock.properties
+          x86_record_sha="$(sed -n 's/^coreCommitX8664=//p' "$lock" | tr -d '\r')"
+          if [ -n "$x86_record_sha" ]; then
+            x86_run_id="$(gh api "repos/$KERNEL_REPO/actions/artifacts?name=android-core-x86_64-records-$x86_record_sha&per_page=100" \
+              --jq '[.artifacts[] | select(.expired == false)][0].workflow_run.id // empty')"
+            [ -n "$x86_run_id" ] || fail "no unexpired x86_64 records artifact for $x86_record_sha"
+            gh run download "$x86_run_id" --repo "$KERNEL_REPO" \
+              --name "android-core-x86_64-$x86_record_sha" --dir "$dest/x86_64"
+            gh run download "$x86_run_id" --repo "$KERNEL_REPO" \
+              --name "android-core-x86_64-records-$x86_record_sha" --dir "$dest/x86_64-records"
+            test -s "$dest/x86_64/libbox.aar"
+            test -s "$dest/x86_64/libbox-legacy.aar"
+            test -s "$dest/x86_64-records/libbox.provenance"
+            cp "$dest/x86_64/libbox.aar" app/libs/libbox-x86_64.aar
+            cp "$dest/x86_64/libbox-legacy.aar" app/libs/libbox-legacy-x86_64.aar
+          else
+            echo "the lock pins no x86_64 producer; this build carries arm64-v8a only"
+          fi
+
           echo "Downloaded kernel artifacts for run $RUN_ID:"
           ls -l app/libs
 
@@ -292,6 +315,29 @@ jobs:
               with_libbox=$((with_libbox + 1))
             fi
           done
+
+          # The second kernel ABI, when the lock pins one. Its split must carry its own core: a
+          # `...-x86_64.apk` without lib/x86_64/libbox.so is exactly the install-then-fail artifact
+          # the update selector exists to prevent.
+          if grep -q '^coreCommitX8664=' libbox.lock.properties; then
+            x86_with_libbox=0
+            for apk in "${apks[@]}"; do
+              case "$(basename "$apk")" in
+                *x86_64*)
+                  if unzip -l "$apk" | grep -F 'lib/x86_64/libbox.so' >/dev/null; then
+                    echo "OK  $apk contains lib/x86_64/libbox.so"
+                    x86_with_libbox=$((x86_with_libbox + 1))
+                  else
+                    echo "::error::$(basename "$apk") is an x86_64 split without its kernel"
+                    exit 1
+                  fi
+                  ;;
+              esac
+            done
+            (( x86_with_libbox > 0 )) || { echo "::error::the lock pins x86_64 but no split carries it"; exit 1; }
+          else
+            echo "the lock pins no x86_64 producer; this build carries arm64-v8a only"
+          fi
           (( with_libbox > 0 )) \
             || { echo "::error::no APK contains lib/arm64-v8a/libbox.so: the kernel AAR was not packaged"; exit 1; }
 

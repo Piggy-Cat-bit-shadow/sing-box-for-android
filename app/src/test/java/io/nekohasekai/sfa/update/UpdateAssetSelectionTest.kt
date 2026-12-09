@@ -56,16 +56,34 @@ class UpdateAssetSelectionTest {
 
     @Test
     fun aDeviceWhosePrimaryAbiHasNoKernelIsNeverGivenAnotherArchitecture() {
-        // The kernel AAR ships ONE jni/<abi>/libbox.so (arm64-v8a today), so only the device's
-        // PRIMARY ABI decides. An x86_64 emulator advertises arm64-v8a through binary translation;
-        // measured, the arm64 APK installs there and the Go core dies inside libbox.so on first
-        // launch - so falling through to arm64 would be worse than offering nothing.
-        assertNull(select(abis = listOf("x86_64")))
-        assertNull(select(abis = listOf("x86_64", "arm64-v8a")))
+        // The kernel is packaged for arm64-v8a and x86_64 only; armeabi-v7a and x86 build an APK with
+        // no libbox.so at all. Only the device's PRIMARY ABI decides, and falling through to an
+        // architecture that has a kernel is worse than offering nothing: measured on an x86_64
+        // emulator, the arm64 APK installs through binary translation and the Go core dies inside
+        // libbox.so on first launch.
         assertNull(select(abis = listOf("armeabi-v7a", "arm64-v8a")))
+        assertNull(select(abis = listOf("x86")))
         assertEquals(
             "JiejieBox-0.1.60-arm64-v8a.apk",
             select(abis = listOf("arm64-v8a", "armeabi-v7a")),
+        )
+    }
+
+    @Test
+    fun anX8664DeviceGetsTheX8664ApkNotTheArmOne() {
+        // The second kernel ABI. A device whose primary ABI is x86_64 must get the APK that carries
+        // jni/x86_64/libbox.so - not the arm64 one (which dies under translation on first launch)
+        // and not the universal one (whose kernel payload is decided by the AAR, not by the device).
+        assertEquals("JiejieBox-0.1.60-x86_64.apk", select(abis = listOf("x86_64")))
+        assertEquals(
+            "JiejieBox-0.1.60-x86_64.apk",
+            select(abis = listOf("x86_64", "arm64-v8a")),
+        )
+        // The device's own preference order decides when both ABIs are shipped and the phone puts
+        // arm64 first (it can, on a device that also advertises x86_64 through translation).
+        assertEquals(
+            "JiejieBox-0.1.60-arm64-v8a.apk",
+            select(abis = listOf("arm64-v8a", "x86_64")),
         )
     }
 
