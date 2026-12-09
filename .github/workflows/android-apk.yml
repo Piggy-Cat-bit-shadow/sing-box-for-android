@@ -206,6 +206,7 @@ jobs:
             test -s "$dest/x86_64-records/libbox.provenance"
             cp "$dest/x86_64/libbox.aar" app/libs/libbox-x86_64.aar
             cp "$dest/x86_64/libbox-legacy.aar" app/libs/libbox-legacy-x86_64.aar
+            cp "$dest/x86_64-records/libbox.provenance" app/libs/libbox-x86_64.provenance
           else
             echo "the lock pins no x86_64 producer; this build carries arm64-v8a only"
           fi

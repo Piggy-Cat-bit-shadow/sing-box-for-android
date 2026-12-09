@@ -156,6 +156,9 @@ val libboxProvenanceFile = file("libs/libbox.provenance")
 // gets one libbox.so per ABI.
 val libboxX8664Aar = file("libs/libbox-x86_64.aar")
 val libboxX8664LegacyAar = file("libs/libbox-legacy-x86_64.aar")
+// The second ABI's own build record. The digests prove the bytes; this proves WHICH BUILD produced
+// them, which is what the primary pair gets from libbox.provenance.
+val libboxX8664ProvenanceFile = file("libs/libbox-x86_64.provenance")
 val x8664MainJniDir = layout.buildDirectory.dir("generated/libbox-x86_64/main/jniLibs")
 val x8664LegacyJniDir = layout.buildDirectory.dir("generated/libbox-x86_64/legacy/jniLibs")
 // Declared before the android block on purpose: the source sets below resolve them, and a
@@ -553,7 +556,7 @@ dependencies {
 val extractX8664Libbox = tasks.register("extractX8664Libbox") {
     group = "build"
     description = "Extract jni/x86_64/libbox.so from the x86_64 kernel AARs, one directory per variant"
-    inputs.files(libboxX8664Aar, libboxX8664LegacyAar).optional()
+    inputs.files(libboxX8664Aar, libboxX8664LegacyAar, libboxX8664ProvenanceFile).optional()
     outputs.dirs(x8664MainJniDir, x8664LegacyJniDir)
 
     doLast {
@@ -669,6 +672,41 @@ val verifyLibboxProvenance = tasks.register("verifyLibboxProvenance") {
                     "x86_64 AAR; an update offered for that ABI would install an APK with no kernel.",
             )
         }
+        if (x8664.isNotEmpty()) {
+            // The commit the ABI's own record names must be the one the lock pins, and the version atom
+            // must be inside both AARs: a digest proves the bytes are the ones recorded, and this proves
+            // the build behind them is the one named.
+            val x8664Provenance = readKeyValueFile(libboxX8664ProvenanceFile)
+            if (x8664Provenance.isEmpty()) {
+                throw GradleException(
+                    "app/libs/libbox-x86_64.provenance is missing, but the x86_64 AARs are staged. " +
+                        "The kernel writes that record next to the AAR; without it the second ABI's " +
+                        "bytes are pinned but its build is not.",
+                )
+            }
+            val x8664Commit = x8664Provenance["commit"].orEmpty()
+            val lockX8664Commit = lock["coreCommitX8664"].orEmpty()
+            if (!x8664Commit.equals(lockX8664Commit, ignoreCase = true)) {
+                throw GradleException(
+                    "the x86_64 AARs were built from a different commit than the lock pins.\n" +
+                        "libbox.lock.properties coreCommitX8664 : $lockX8664Commit\n" +
+                        "app/libs/libbox-x86_64.provenance    : $x8664Commit",
+                )
+            }
+            val x8664Version = x8664Provenance["version"].orEmpty()
+            if (x8664Version.length < 5) {
+                throw GradleException("libbox-x86_64.provenance records no version; the ABI cannot be attributed.")
+            }
+            for (aar in x8664) {
+                if (!aarContains(aar, x8664Version)) {
+                    throw GradleException(
+                        "${aar.name} does not contain the version atom '$x8664Version' its x86_64 record claims.",
+                    )
+                }
+            }
+            logger.lifecycle("verifyLibboxProvenance: x86_64 provenance is $x8664Commit ($x8664Version)")
+        }
+
         for (aar in x8664) {
             val key = if (aar.name.contains("legacy")) "libboxLegacyX8664Sha256" else "libboxX8664Sha256"
             val expected = lock[key].orEmpty()
