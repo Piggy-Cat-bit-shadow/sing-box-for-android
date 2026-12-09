@@ -29,8 +29,11 @@ keep running after this one has established WHICH batch is being checked.
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
+import zipfile
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 ABI_KEYS = {
@@ -129,12 +132,89 @@ def verify(lock, abi, run, artifacts, required):
             problems.append("artifact %r was produced at %s, not %s" % (name, head, commit))
     if problems:
         fail("; ".join(problems))
+    # The identity the download has to use. `gh run download --name` resolves run+name again and would
+    # silently follow a re-run to a newer attempt; an artifact id cannot.
+    for name in required:
+        print("artifact:%s=%d" % (name, int(by_name[name]["id"])))
     return run_id, attempt
+
+
+def download(lock, abi, repo, run, artifacts, required, gh_command):
+    """Fetch each required artifact BY ID, then prove the attempt did not move under us.
+
+    Why by id: `gh run download <run> --name <name>` resolves the run and the name again, so a re-run
+    between the identity check and the download hands over the newer attempt's bytes - which, with the
+    kernel's `overwrite: true` uploads, can be byte-identical and pass every digest check. The artifact
+    id was verified in the same listing that proved the attempt; downloading it cannot switch batches.
+    The attempt is then re-read after the downloads: a re-run that started meanwhile is refused, even
+    when the bytes happen to match.
+    """
+    commit, run_id, attempt = locked_identity(lock, abi)
+    if run.get("id") != run_id or run.get("head_sha") != commit:
+        fail("the run plan does not describe the locked batch")
+    if int(run.get("run_attempt") or 0) != attempt:
+        fail("the run plan is attempt %s, the lock names attempt %d" % (run.get("run_attempt"), attempt))
+
+    # `--gh` may be a command line ("python fake-gh.py") so the controls can stand in for `gh`.
+    gh_argv = gh_command.split()
+    by_name = {artifact.get("name"): artifact for artifact in artifacts.get("artifacts") or []}
+    fetched = []
+    for name, destination in required:
+        artifact = by_name.get(name)
+        if artifact is None:
+            fail("run %d has no artifact %r; refusing to fall back to another batch. Rebind the lock "
+                 "to the attempt whose artifacts you verified." % (run_id, name))
+        if artifact.get("expired"):
+            fail("artifact %r has expired; the frozen batch cannot be downloaded. Rebind or re-produce."
+                 % name)
+        artifact_id = int(artifact["id"])
+        os.makedirs(destination, exist_ok=True)
+        archive_path = os.path.join(destination, "_artifact.zip")
+        with open(archive_path, "wb") as handle:
+            result = subprocess.run(
+                gh_argv + ["api", "repos/%s/actions/artifacts/%d/zip" % (repo, artifact_id)],
+                stdout=handle, stderr=subprocess.PIPE)
+        if result.returncode != 0:
+            fail("artifact %r (id %d) could not be downloaded: %s"
+                 % (name, artifact_id, result.stderr.decode("utf-8", "replace").strip()))
+        with zipfile.ZipFile(archive_path) as archive:
+            names = archive.namelist()
+            if not names:
+                fail("artifact %r (id %d) downloaded empty" % (name, artifact_id))
+            archive.extractall(destination)
+        os.remove(archive_path)
+        print("downloaded %s (artifact id %d) into %s" % (name, artifact_id, destination))
+        fetched.append(name)
+
+    # The proof that the batch did not move while we were downloading it.
+    result = subprocess.run(gh_argv + ["api", "repos/%s/actions/runs/%d" % (repo, run_id),
+                            "--jq", ".run_attempt"], capture_output=True)
+    if result.returncode != 0:
+        fail("cannot re-read run %d after the download: %s"
+             % (run_id, result.stderr.decode("utf-8", "replace").strip()))
+    observed = int(result.stdout.decode("utf-8").strip() or 0)
+    if observed != attempt:
+        fail("run %d moved to attempt %d while the artifacts were being downloaded (the lock names "
+             "attempt %d). The bytes on disk may belong to the newer attempt even if they hash the "
+             "same, so this build is refused. Re-run after the batch is stable, or rebind."
+             % (run_id, observed, attempt))
+    return run_id, attempt, fetched
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
+
+
+    download_parser = sub.add_parser("download")
+    download_parser.add_argument("--lock", required=True)
+    download_parser.add_argument("--abi", required=True, choices=sorted(ABI_KEYS))
+    download_parser.add_argument("--repo", required=True)
+    download_parser.add_argument("--run", required=True)
+    download_parser.add_argument("--artifacts", required=True)
+    download_parser.add_argument("--require", action="append", default=[],
+                                 help="name=destination-directory")
+    download_parser.add_argument("--gh", default=os.environ.get("KERNEL_GH", "gh"))
 
     for name in ("select", "verify"):
         command = sub.add_parser(name)
@@ -150,6 +230,21 @@ def main():
 
     arguments = parser.parse_args()
     lock = read_lock(arguments.lock)
+
+
+    if arguments.command == "download":
+        run = json.load(open(arguments.run, encoding="utf-8"))
+        artifacts = json.load(open(arguments.artifacts, encoding="utf-8"))
+        required = []
+        for item in arguments.require:
+            name, _, destination = item.partition("=")
+            required.append((name, destination))
+        run_id, attempt, fetched = download(lock, arguments.abi, arguments.repo, run, artifacts,
+                                            required, arguments.gh)
+        print("run_id=%d" % run_id)
+        print("run_attempt=%d" % attempt)
+        print("artifacts=%s" % ",".join(fetched))
+        return
 
     if arguments.command == "select":
         document = json.load(open(arguments.runs, encoding="utf-8"))

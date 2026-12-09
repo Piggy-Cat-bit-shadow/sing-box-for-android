@@ -191,9 +191,17 @@ jobs:
           rm -rf "$dest"
           mkdir -p "$dest/main" "$dest/legacy" "$dest/records" "$dest/batch" app/libs
 
-          gh run download "$RUN_ID" --repo "$KERNEL_REPO" --name "$ARTIFACT_MAIN" --dir "$dest/main"
-          gh run download "$RUN_ID" --repo "$KERNEL_REPO" --name "$ARTIFACT_LEGACY" --dir "$dest/legacy"
-          gh run download "$RUN_ID" --repo "$KERNEL_REPO" --name "$ARTIFACT_RECORDS" --dir "$dest/records"
+          # Download BY THE ARTIFACT ID the resolve step verified, not by run+name: `gh run download`
+          # resolves run and name again, so a re-run between the check and the download would hand
+          # over the newer attempt's bytes - which, with the kernel's `overwrite: true` uploads, can be
+          # byte-identical and pass every digest check. The step also re-reads the attempt afterwards.
+          python3 scripts/ci/kernel-batch-selection.py download \
+            --lock "$lock" --abi arm64 --repo "$KERNEL_REPO" \
+            --run "$RUNNER_TEMP/batch/run.json" \
+            --artifacts "$RUNNER_TEMP/batch/artifacts.json" \
+            --require "$ARTIFACT_MAIN=$dest/main" \
+            --require "$ARTIFACT_LEGACY=$dest/legacy" \
+            --require "$ARTIFACT_RECORDS=$dest/records"
 
           test -s "$dest/main/libbox.aar"
           test -s "$dest/legacy/libbox-legacy.aar"
@@ -224,8 +232,12 @@ jobs:
               --run "$dest/batch/x86-run.json" \
               --artifacts "$dest/batch/x86-artifacts.json" \
               --require "$x86_artifact" --require "$x86_records"
-            gh run download "$x86_run" --repo "$KERNEL_REPO" --name "$x86_artifact" --dir "$dest/x86_64"
-            gh run download "$x86_run" --repo "$KERNEL_REPO" --name "$x86_records" --dir "$dest/x86_64-records"
+            python3 scripts/ci/kernel-batch-selection.py download \
+              --lock "$lock" --abi x86_64 --repo "$KERNEL_REPO" \
+              --run "$dest/batch/x86-run.json" \
+              --artifacts "$dest/batch/x86-artifacts.json" \
+              --require "$x86_artifact=$dest/x86_64" \
+              --require "$x86_records=$dest/x86_64-records"
             test -s "$dest/x86_64/libbox.aar"
             test -s "$dest/x86_64/libbox-legacy.aar"
             test -s "$dest/x86_64-records/libbox.provenance"
