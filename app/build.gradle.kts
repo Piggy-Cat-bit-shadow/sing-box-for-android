@@ -556,7 +556,10 @@ dependencies {
 val extractX8664Libbox = tasks.register("extractX8664Libbox") {
     group = "build"
     description = "Extract jni/x86_64/libbox.so from the x86_64 kernel AARs, one directory per variant"
-    inputs.files(libboxX8664Aar, libboxX8664LegacyAar, libboxX8664ProvenanceFile).optional()
+    inputs.files(libboxX8664Aar, libboxX8664LegacyAar).optional()
+    // Its own input: a change to the record alone (a re-staged provenance) must re-run the check
+    // instead of leaving the task UP-TO-DATE with a stale verdict.
+    inputs.file(libboxX8664ProvenanceFile).withPropertyName("libboxX8664Provenance").optional()
     outputs.dirs(x8664MainJniDir, x8664LegacyJniDir)
 
     doLast {
