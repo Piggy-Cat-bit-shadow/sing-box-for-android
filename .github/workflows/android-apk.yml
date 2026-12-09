@@ -72,6 +72,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The selection rule is code, so its controls run here: same commit with two runs must pick the
+      # locked one, and a wrong attempt / foreign run / expired or missing artifact must be refused.
+      # They need neither a token nor the SDK, so a regression fails in seconds instead of mid-build.
+      - name: The kernel batch selection refuses anything but the locked batch
+        run: python3 scripts/ci/kernel-batch-selection_test.py
+
       # AGP 9.3.1 minimum/default JDK is 17; Gradle 9.7 requires Java 17+.
       - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v6
@@ -105,47 +111,54 @@ jobs:
           lock=libbox.lock.properties
           [[ -f "$lock" ]] || fail "$lock is missing; this build cannot name the kernel it packages."
 
+          # The lock names the BATCH, not just the commit: commit + run id + run attempt. Selection is
+          # an identity check against those three, never a search by artifact name - two runs of the
+          # same commit publish the same names, so "first" or "latest" is a guess that can package a
+          # different batch (or, worse, one whose digests happen to match).
           lock_core="$(sed -n 's/^coreCommit=//p' "$lock" | tr -d '\r')"
+          lock_run="$(sed -n 's/^coreRunId=//p' "$lock" | tr -d '\r')"
+          lock_attempt="$(sed -n 's/^coreRunAttempt=//p' "$lock" | tr -d '\r')"
           core_sha="${INPUT_CORE_SHA:-$lock_core}"
+
           [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] \
             || fail "core_sha '$core_sha' is not a 40-character lowercase hex revision (pass core_sha or set coreCommit in $lock)."
           [[ -n "$lock_core" ]] \
             || fail "$lock has an empty coreCommit; a release APK must name the kernel revision it packages."
           [[ "$lock_core" == "$core_sha" ]] \
             || fail "$lock pins coreCommit=$lock_core but this run would package core=$core_sha. The AARs and the lock must name the same kernel commit; update the lock in the same commit as the pin."
+          [[ "$lock_run" =~ ^[0-9]+$ ]] \
+            || fail "$lock has no usable coreRunId ($lock_run). Selection is bound to the locked run; rebind by writing the producing run into libbox.lock.properties together with the digests."
+          [[ "$lock_attempt" =~ ^[0-9]+$ ]] \
+            || fail "$lock has no usable coreRunAttempt ($lock_attempt); rebind it together with the run id."
 
-          if [[ -n "$INPUT_CORE_RUN_ID" ]]; then
-            run_id="$INPUT_CORE_RUN_ID"
-          else
-            # The records artifact is small and always published with the AARs; its name carries
-            # the full 40-hex core revision, so it identifies the run without guessing a workflow.
-            run_id="$(gh api "repos/$KERNEL_REPO/actions/artifacts?name=android-core-arm64-records-$core_sha&per_page=100" \
-              --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id // empty')"
+          # A manual run id is allowed only as a CHECK: it must be the run the lock names. Passing a
+          # different batch is what a rebind is for, not a dispatch input.
+          if [[ -n "$INPUT_CORE_RUN_ID" && "$INPUT_CORE_RUN_ID" != "$lock_run" ]]; then
+            fail "dispatch requested core_run_id=$INPUT_CORE_RUN_ID but the lock names run $lock_run. Rebinding means rewriting libbox.lock.properties (and release/android-libbox-binding.json) in a commit, not overriding the batch at dispatch time."
           fi
-          [[ "$run_id" =~ ^[0-9]+$ ]] \
-            || fail "No unexpired kernel run found for core $core_sha. Pass core_run_id explicitly, or check that the kernel run's artifacts have not expired."
+          run_id="$lock_run"
 
-          run_json="$(gh api "repos/$KERNEL_REPO/actions/runs/$run_id")"
-          run_sha="$(jq -r '.head_sha // empty' <<<"$run_json")"
-          run_conclusion="$(jq -r '.conclusion // empty' <<<"$run_json")"
-          [[ "$run_sha" == "$core_sha" ]] \
-            || fail "Kernel run $run_id was for commit $run_sha, not $core_sha. core_sha and core_run_id must describe the same run."
-          [[ "$run_conclusion" == "success" ]] \
-            || fail "Kernel run $run_id concluded '$run_conclusion', not success; its artifacts are not a trusted source."
+          mkdir -p "$RUNNER_TEMP/batch"
+          gh api "repos/$KERNEL_REPO/actions/runs/$run_id" > "$RUNNER_TEMP/batch/run.json"
+          gh api "repos/$KERNEL_REPO/actions/runs/$run_id/artifacts?per_page=100" \
+            > "$RUNNER_TEMP/batch/artifacts.json"
 
           artifact_main="android-core-arm64-$core_sha"
           artifact_legacy="android-core-arm64-legacy-$core_sha"
           artifact_records="android-core-arm64-records-$core_sha"
-          available="$(gh api "repos/$KERNEL_REPO/actions/runs/$run_id/artifacts?per_page=100" --jq '.artifacts[].name')"
-          for name in "$artifact_main" "$artifact_legacy" "$artifact_records"; do
-            if ! grep -Fxq "$name" <<<"$available"; then
-              fail "Kernel run $run_id has no artifact '$name'. Available: $(tr '\n' ' ' <<<"$available")"
-            fi
-          done
+
+          # Identity, attempt, conclusion and artifact ownership in one place, so the same function the
+          # tests exercise is what CI runs.
+          python3 scripts/ci/kernel-batch-selection.py verify \
+            --lock "$lock" --abi arm64 \
+            --run "$RUNNER_TEMP/batch/run.json" \
+            --artifacts "$RUNNER_TEMP/batch/artifacts.json" \
+            --require "$artifact_main" --require "$artifact_legacy" --require "$artifact_records"
 
           {
             echo "core_sha=$core_sha"
             echo "run_id=$run_id"
+            echo "run_attempt=$lock_attempt"
             echo "artifact_main=$artifact_main"
             echo "artifact_legacy=$artifact_legacy"
             echo "artifact_records=$artifact_records"
@@ -155,23 +168,28 @@ jobs:
             echo "### Kernel AAR source"
             echo ""
             echo "- core: \`$core_sha\`"
-            echo "- run: [$run_id](https://github.com/$KERNEL_REPO/actions/runs/$run_id)"
+            echo "- run: [$run_id (attempt $lock_attempt)](https://github.com/$KERNEL_REPO/actions/runs/$run_id)"
             echo "- artifacts: \`$artifact_main\`, \`$artifact_legacy\`, \`$artifact_records\`"
+            echo "- selection: the lock's coreCommit + coreRunId + coreRunAttempt (no name lookup)"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Download the three kernel artifacts
+      - name: Download the kernel artifacts the lock names
         env:
           GH_TOKEN: ${{ secrets.KERNEL_GH_TOKEN || secrets.GH_TOKEN }}
           RUN_ID: ${{ steps.core.outputs.run_id }}
+          RUN_ATTEMPT: ${{ steps.core.outputs.run_attempt }}
           ARTIFACT_MAIN: ${{ steps.core.outputs.artifact_main }}
           ARTIFACT_LEGACY: ${{ steps.core.outputs.artifact_legacy }}
           ARTIFACT_RECORDS: ${{ steps.core.outputs.artifact_records }}
         run: |
           set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          lock=libbox.lock.properties
           dest="$RUNNER_TEMP/kernel-aar"
           rm -rf "$dest"
-          mkdir -p "$dest/main" "$dest/legacy" "$dest/records" app/libs
+          mkdir -p "$dest/main" "$dest/legacy" "$dest/records" "$dest/batch" app/libs
 
           gh run download "$RUN_ID" --repo "$KERNEL_REPO" --name "$ARTIFACT_MAIN" --dir "$dest/main"
           gh run download "$RUN_ID" --repo "$KERNEL_REPO" --name "$ARTIFACT_LEGACY" --dir "$dest/legacy"
@@ -187,20 +205,27 @@ jobs:
           cp "$dest/legacy/libbox-legacy.aar" app/libs/libbox-legacy.aar
           cp "$dest/records/libbox.provenance" app/libs/libbox.provenance
 
-          # The second kernel ABI, when the lock pins one. Its AARs are staged under their own names
-          # because they cannot be dependencies (they carry the same libbox.* classes as the first
-          # pair); build.gradle.kts extracts jni/x86_64/libbox.so from them into a generated jniLibs
-          # directory. A lock with the keys and no AAR - or the reverse - fails the provenance gate.
-          lock=libbox.lock.properties
-          x86_record_sha="$(sed -n 's/^coreCommitX8664=//p' "$lock" | tr -d '\r')"
-          if [ -n "$x86_record_sha" ]; then
-            x86_run_id="$(gh api "repos/$KERNEL_REPO/actions/artifacts?name=android-core-x86_64-records-$x86_record_sha&per_page=100" \
-              --jq '[.artifacts[] | select(.expired == false)][0].workflow_run.id // empty')"
-            [ -n "$x86_run_id" ] || fail "no unexpired x86_64 records artifact for $x86_record_sha"
-            gh run download "$x86_run_id" --repo "$KERNEL_REPO" \
-              --name "android-core-x86_64-$x86_record_sha" --dir "$dest/x86_64"
-            gh run download "$x86_run_id" --repo "$KERNEL_REPO" \
-              --name "android-core-x86_64-records-$x86_record_sha" --dir "$dest/x86_64-records"
+          # The second kernel ABI, when the lock pins one. Same rule as arm64: the lock's
+          # coreCommitX8664 + coreRunIdX8664 + coreRunAttemptX8664 identify the batch; a run that is not
+          # that batch (or an attempt that has been replaced) is refused with a rebind instruction.
+          x86_commit="$(sed -n 's/^coreCommitX8664=//p' "$lock" | tr -d '\r')"
+          x86_run="$(sed -n 's/^coreRunIdX8664=//p' "$lock" | tr -d '\r')"
+          x86_attempt="$(sed -n 's/^coreRunAttemptX8664=//p' "$lock" | tr -d '\r')"
+          if [ -n "$x86_commit" ]; then
+            [[ "$x86_commit" =~ ^[0-9a-f]{40}$ ]] || fail "coreCommitX8664=$x86_commit is not a 40-hex commit"
+            [[ "$x86_run" =~ ^[0-9]+$ ]] || fail "coreCommitX8664 is pinned but coreRunIdX8664=$x86_run is not a run id; rebind the second ABI's batch in libbox.lock.properties"
+            [[ "$x86_attempt" =~ ^[0-9]+$ ]] || fail "coreRunAttemptX8664=$x86_attempt is not an attempt number; rebind it with the run id"
+            x86_artifact="android-core-x86_64-$x86_commit"
+            x86_records="android-core-x86_64-records-$x86_commit"
+            gh api "repos/$KERNEL_REPO/actions/runs/$x86_run" > "$dest/batch/x86-run.json"
+            gh api "repos/$KERNEL_REPO/actions/runs/$x86_run/artifacts?per_page=100" > "$dest/batch/x86-artifacts.json"
+            python3 scripts/ci/kernel-batch-selection.py verify \
+              --lock "$lock" --abi x86_64 \
+              --run "$dest/batch/x86-run.json" \
+              --artifacts "$dest/batch/x86-artifacts.json" \
+              --require "$x86_artifact" --require "$x86_records"
+            gh run download "$x86_run" --repo "$KERNEL_REPO" --name "$x86_artifact" --dir "$dest/x86_64"
+            gh run download "$x86_run" --repo "$KERNEL_REPO" --name "$x86_records" --dir "$dest/x86_64-records"
             test -s "$dest/x86_64/libbox.aar"
             test -s "$dest/x86_64/libbox-legacy.aar"
             test -s "$dest/x86_64-records/libbox.provenance"
@@ -211,7 +236,7 @@ jobs:
             echo "the lock pins no x86_64 producer; this build carries arm64-v8a only"
           fi
 
-          echo "Downloaded kernel artifacts for run $RUN_ID:"
+          echo "Downloaded kernel artifacts for run $RUN_ID (attempt $RUN_ATTEMPT):"
           ls -l app/libs
 
       - name: Verify lock, manifest, provenance and AAR bytes
