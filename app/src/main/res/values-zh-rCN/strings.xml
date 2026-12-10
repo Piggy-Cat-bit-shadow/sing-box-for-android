@@ -64,6 +64,12 @@
     <!-- Status -->
     <string name="status_default">服务未启动</string>
     <string name="status_starting">启动中</string>
+    <string name="status_waiting_root">等待 Root 授权</string>
+    <string name="root_prepare_no_service">当前设备未提供 Root 服务</string>
+    <string name="root_prepare_denied">Root 授权被拒绝</string>
+    <string name="root_prepare_timeout">等待 Root 授权或连接 Root 服务超时</string>
+    <string name="root_prepare_binder">Root 服务已断开</string>
+    <string name="root_prepare_unknown">未能确认 Root 授权</string>
     <string name="status_stopping">停止中</string>
     <string name="status_started">已启动</string>
 

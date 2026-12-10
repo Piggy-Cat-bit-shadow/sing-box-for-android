@@ -165,11 +165,9 @@ val x8664LegacyJniDir = layout.buildDirectory.dir("generated/libbox-x86_64/legac
 // Kotlin script's top-level vals run in order.
 val libboxLockFile = rootProject.file("libbox.lock.properties")
 
-val libboxProvenance: Map<String, String> = readKeyValueFile(libboxProvenanceFile)
-
-val coreCommitFull: String = libboxProvenance["commit"].orEmpty()
-val coreCommit: String = if (coreCommitFull.isEmpty()) "unknown" else coreCommitFull.take(12)
-val coreVersion: String = libboxProvenance["version"].orEmpty().ifEmpty { "unknown" }
+// Core identity is NOT a BuildConfig: the ABI splits share one Gradle variant, and building a
+// single CORE_COMMIT from the first provenance is exactly how the x86_64 page ended up showing the
+// ARM64 revision. The loaded Libbox exposes CoreCommit()/CoreABI(); the client reads those.
 
 android {
     namespace = "io.nekohasekai.sfa"
@@ -197,13 +195,6 @@ android {
         versionCode = getVersionProps("VERSION_CODE").toInt()
         versionName = getVersionProps("VERSION_NAME")
         base.archivesName.set("JiejieBox-${versionName}")
-
-        // Which kernel revision this APK carries. "unknown" means no libbox.provenance was present
-        // at configuration time (a local build without a kernel artifact); the gate below refuses
-        // that once an AAR is actually packaged.
-        buildConfigField("String", "CORE_COMMIT", "\"$coreCommit\"")
-        buildConfigField("String", "CORE_COMMIT_FULL", "\"$coreCommitFull\"")
-        buildConfigField("String", "CORE_VERSION", "\"$coreVersion\"")
     }
 
     signingConfigs {

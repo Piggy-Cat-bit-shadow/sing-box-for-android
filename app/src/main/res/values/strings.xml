@@ -64,6 +64,12 @@
     <!-- Status -->
     <string name="status_default">Service not started</string>
     <string name="status_starting">Starting</string>
+    <string name="status_waiting_root">Waiting for Root authorization</string>
+    <string name="root_prepare_no_service">This device does not provide a Root service</string>
+    <string name="root_prepare_denied">Root authorization was denied</string>
+    <string name="root_prepare_timeout">Timed out waiting for Root authorization or the Root service</string>
+    <string name="root_prepare_binder">The Root service disconnected</string>
+    <string name="root_prepare_unknown">Could not confirm Root authorization</string>
     <string name="status_stopping">Stopping</string>
     <string name="status_started">Started</string>
 

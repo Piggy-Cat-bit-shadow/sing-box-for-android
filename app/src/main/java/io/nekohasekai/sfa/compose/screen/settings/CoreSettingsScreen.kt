@@ -58,6 +58,7 @@ import androidx.navigation.NavController
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.CoreInfo
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
 import io.nekohasekai.sfa.database.Settings
@@ -86,7 +87,7 @@ fun CoreSettingsScreen(navController: NavController) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dataSize by remember { mutableStateOf("") }
-    val version = remember { Libbox.version() }
+    val version = remember { CoreInfo.version }
     var showVersionMenu by remember { mutableStateOf(false) }
     var disableDeprecatedWarnings by remember { mutableStateOf(Settings.disableDeprecatedWarnings) }
 
@@ -150,9 +151,9 @@ fun CoreSettingsScreen(navController: NavController) {
                                 // is what the kernel stamped into the binary; this is the commit the
                                 // client recorded next to it, so a bug report can name both without a
                                 // rebuild. "unknown" is a local build without libbox.provenance.
-                                if (BuildConfig.CORE_COMMIT != "unknown") {
+                                if (CoreInfo.commitShort.isNotEmpty()) {
                                     Text(
-                                        stringResource(R.string.core_revision, BuildConfig.CORE_COMMIT),
+                                        stringResource(R.string.core_revision, CoreInfo.commitShort),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -194,13 +195,13 @@ fun CoreSettingsScreen(navController: NavController) {
                                     // Copy the version AND the revision: a report that names only
                                     // "0.1.60-<short>" cannot be tied to the commit the client
                                     // recorded, and the two can differ (a rebuild of the same tag).
-                                    clipboardText = if (BuildConfig.CORE_COMMIT_FULL.isEmpty()) {
+                                    clipboardText = if (CoreInfo.commit.isEmpty()) {
                                         version
                                     } else {
                                         version + "\n" + context.getString(
                                             R.string.core_revision,
-                                            BuildConfig.CORE_COMMIT_FULL,
-                                        )
+                                            CoreInfo.commit,
+                                        ) + "\nABI: " + CoreInfo.abiDisplay
                                     }
                                     Toast.makeText(
                                         context,

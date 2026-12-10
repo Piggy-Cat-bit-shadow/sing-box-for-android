@@ -42,10 +42,13 @@ object RootClient {
     private var service: IRootService? = null
     private var connection: ServiceConnection? = null
     private val connectionMutex = Mutex()
+    // Serializes shell probes. The async warm-up and the explicit Root preparation both ask; two
+    // concurrent su round trips would close each other's cached shell and interleave the answer.
+    private val probeMutex = Mutex()
 
-    suspend fun checkRootAvailable(): Boolean {
+    suspend fun checkRootAvailable(): Boolean = probeMutex.withLock {
         Shell.getCachedShell()?.close()
-        return suspendCancellableCoroutine { continuation ->
+        suspendCancellableCoroutine { continuation ->
             Shell.getShell { shell ->
                 val available = shell.isRoot
                 _rootAvailable.value = available

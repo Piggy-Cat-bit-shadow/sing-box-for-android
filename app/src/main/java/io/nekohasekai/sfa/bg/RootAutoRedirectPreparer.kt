@@ -1,0 +1,66 @@
+package io.nekohasekai.sfa.bg
+
+import io.nekohasekai.libbox.PlatformAutoRedirectPreparer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+
+/**
+ * The explicit Android Root preparation the kernel asks for before it closes a healthy instance.
+ *
+ * The return value is the closed vocabulary in libbox's PlatformAutoRedirectPreparer:
+ * 0 ready, 1 no Root service, 2 authorization refused, 3 timeout, 4 Root service disconnected,
+ * 5 could not confirm. A non-ready result must be an error the daemon reports while retaining the
+ * running instance; it is never a reason to fall back to the process-internal redirect.
+ *
+ * The budget covers su and the RootService bind together. The caller is the daemon's preparation
+ * thread, not the main thread; runBlocking here is deliberate and bounded.
+ */
+object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
+    const val READY = 0
+    const val NO_ROOT = 1
+    const val DENIED = 2
+    const val TIMEOUT = 3
+    const val BINDER_DISCONNECTED = 4
+    const val UNKNOWN = 5
+
+    private const val PREPARE_TIMEOUT_MS = 10_000L
+
+    // One preparation at a time. A slow su round trip must not be raced by the next apply or by
+    // the async root probe; the kernel's token already rejects a stale answer, but overlapping
+    // platform calls are still a real cost and a real source of interleaving.
+    private val prepareMutex = Mutex()
+
+    override fun prepareAutoRedirect(): Int = runBlocking(Dispatchers.IO) {
+        prepareMutex.withLock {
+            val result = withTimeoutOrNull(PREPARE_TIMEOUT_MS) {
+                val rootAvailable = try {
+                    RootClient.checkRootAvailable()
+                } catch (_: Exception) {
+                    return@withTimeoutOrNull UNKNOWN
+                }
+                if (!rootAvailable) {
+                    return@withTimeoutOrNull NO_ROOT
+                }
+                try {
+                    RootClient.bindService()
+                    READY
+                } catch (e: IOException) {
+                    when {
+                        e.message?.contains("permission", ignoreCase = true) == true -> DENIED
+                        e.message?.contains("binder", ignoreCase = true) == true -> BINDER_DISCONNECTED
+                        else -> UNKNOWN
+                    }
+                } catch (_: SecurityException) {
+                    DENIED
+                } catch (_: Exception) {
+                    UNKNOWN
+                }
+            }
+            result ?: TIMEOUT
+        }
+    }
+}

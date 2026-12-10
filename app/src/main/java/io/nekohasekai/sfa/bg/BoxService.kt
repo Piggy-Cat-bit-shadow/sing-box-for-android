@@ -135,6 +135,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         Libbox.discardPowerReportDraft()
         val commandServer = CommandServer(this, platformInterface)
         commandServer.start()
+        commandServer.setPlatformAutoRedirectPreparer(RootAutoRedirectPreparer)
         this.commandServer = commandServer
         // Created after start() so the sink lives strictly inside the server's lifetime. The call
         // itself binds the server's StartedService, which NewCommandServer already created; what it
@@ -233,6 +234,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
             DefaultNetworkMonitor.start()
 
+            if (Settings.autoRedirect) {
+                withContext(Dispatchers.Main) {
+                    notification.show(lastProfileName, R.string.status_waiting_root)
+                }
+            }
+
             try {
                 commandServer.startOrReloadService(
                     content,
@@ -251,7 +258,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                     },
                 )
             } catch (e: Exception) {
-                stopAndAlert(Alert.CreateService, e.message)
+                stopAndAlert(Alert.CreateService, rootPreparationErrorText(e.message))
                 return
             }
 
@@ -274,7 +281,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             }
             notification.start()
         } catch (e: Exception) {
-            stopAndAlert(Alert.StartService, e.message)
+            stopAndAlert(Alert.StartService, rootPreparationErrorText(e.message))
             return
         }
     }
@@ -315,6 +322,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             return
         }
         lastProfileName = profile.name
+        if (Settings.autoRedirect) {
+            withContext(Dispatchers.Main) {
+                notification.show(lastProfileName, R.string.status_waiting_root)
+            }
+        }
         try {
             commandServer.startOrReloadService(
                 content,

@@ -1,32 +1,45 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!--
-  JiejieBox launcher mark (adaptive foreground).
-
-  A flat parcel seen head-on: lid, body, label. It is deliberately NOT the upstream SFA cube - the
-  product identity is its own - and it is drawn inside the 66 % safe zone (the visible centre of the
-  108 dp layer), so no launcher mask clips the box. The same geometry is rendered to the legacy PNGs
-  by scripts/generate-jiejiebox-icons.py; keeping one normalised geometry in two places is a
-  deliberate duplication, because a vector and a bitmap cannot share coordinates.
--->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- body -->
-    <path
-        android:pathData="M28,41 L80,41 L80,78 Q80,81 77,81 L31,81 Q28,81 28,78 Z"
-        android:fillColor="#FFB347" />
-    <!-- lid -->
-    <path
-        android:pathData="M24,32 L84,32 Q87,32 87,35 L87,41 Q87,44 84,44 L24,44 Q21,44 21,41 L21,35 Q21,32 24,32 Z"
-        android:fillColor="#E8941A" />
-    <!-- seam -->
-    <path
-        android:pathData="M28,44 L80,44 L80,45.5 L28,45.5 Z"
-        android:fillColor="#1A2A42" />
-    <!-- label -->
-    <path
-        android:pathData="M45.4,51 L62.6,51 Q64,51 64,52.4 L64,67.6 Q64,69 62.6,69 L45.4,69 Q44,69 44,67.6 L44,52.4 Q44,51 45.4,51 Z"
-        android:fillColor="#FFF4E0" />
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group android:translateY="-25">
+        <path
+            android:pathData="M512,262 754.5,402 512,542 269.5,402Z"
+            android:fillColor="#42555F" />
+        <path
+            android:pathData="M269.5,402 512,542 512,812 269.5,672Z"
+            android:fillColor="#232F37" />
+        <path
+            android:pathData="M512,542 754.5,402 754.5,672 512,812Z"
+            android:fillColor="#34444F" />
+        <path
+            android:pathData="M390.75,472 633.25,332"
+            android:strokeColor="#141E24"
+            android:strokeWidth="4" />
+        <path
+            android:pathData="M512,262 754.5,402"
+            android:strokeColor="#66808D"
+            android:strokeWidth="2.5" />
+        <path
+            android:pathData="M512,262 269.5,402"
+            android:strokeColor="#5A737F"
+            android:strokeWidth="2.5" />
+        <path
+            android:pathData="M512,542 512,812"
+            android:strokeColor="#445963"
+            android:strokeWidth="2" />
+        <path
+            android:pathData="M356.8,351.6 390.75,332 633.25,472 599.3,491.6Z"
+            android:fillColor="#99AAB5" />
+        <path
+            android:pathData="M390.75,332 424.7,312.4 667.2,452.4 633.25,472Z"
+            android:fillColor="#E1E8ED" />
+        <path
+            android:pathData="M599.3,491.6 633.25,472 633.25,592 599.3,611.6Z"
+            android:fillColor="#8296A1" />
+        <path
+            android:pathData="M633.25,472 667.2,452.4 667.2,572.4 633.25,592Z"
+            android:fillColor="#CCD6DD" />
+    </group>
 </vector>

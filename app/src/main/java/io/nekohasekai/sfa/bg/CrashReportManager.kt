@@ -84,13 +84,13 @@ object CrashReportManager {
                 put("appVersion", BuildConfig.VERSION_CODE.toString())
                 put("appMarketingVersion", BuildConfig.VERSION_NAME)
                 runCatching {
-                    put("coreVersion", Libbox.version())
+                    put("coreVersion", CoreInfo.version)
                     put("goVersion", Libbox.goVersion())
                 }
-                // The kernel revision the client recorded at build time. `coreVersion` above is what
-                // the kernel stamped into the binary; this is the commit the AAR was built from, so a
-                // crash report can be tied to a kernel source revision without a symbol lookup.
-                put("coreCommit", BuildConfig.CORE_COMMIT_FULL)
+                // The identity of the native core that is actually loaded. It comes from Libbox,
+                // not from a single Gradle BuildConfig: ARM64 and x86_64 are different builds.
+                put("coreCommit", CoreInfo.commit)
+                put("coreABI", CoreInfo.abi)
             }
             File(workingDir, PENDING_JVM_METADATA_FILE_NAME).writeText(metadata.toString())
         } catch (_: Throwable) {
