@@ -24,4 +24,5 @@ class ProxyService :
     override fun sendNotification(notification: Notification) = service.sendNotification(notification)
 
     override fun cancelNotification(identifier: String, typeID: Int) = service.cancelNotification(identifier, typeID)
-}
+    // Upstream's App Store builds disable the loopback address; an APK install is never one.
+    override fun underAppStore(): Boolean = false}
