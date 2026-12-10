@@ -47,6 +47,12 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
                 if (!rootAvailable) {
                     return@withLock NO_ROOT
                 }
+                // Recheck must verify the session the FIRST call saved, not silently adopt a
+                // session that replaced it between Prepare and Recheck.
+                val expectedEpoch = RootClient.preparedAutoRedirectEpoch()
+                if (!preparationSessionMatches(expectedEpoch, RootClient.currentConnectionEpoch())) {
+                    return@withLock BINDER_DISCONNECTED
+                }
                 val epochBeforeBind = RootClient.currentConnectionEpoch()
                 val service = try {
                     RootClient.bindService()
@@ -68,6 +74,9 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
                     return@withLock BINDER_DISCONNECTED
                 }
                 val epochAfterBind = RootClient.currentConnectionEpoch()
+                if (!preparationSessionMatches(expectedEpoch, epochAfterBind)) {
+                    return@withLock BINDER_DISCONNECTED
+                }
                 if (epochBeforeBind != 0L && epochAfterBind != epochBeforeBind) {
                     return@withLock BINDER_DISCONNECTED
                 }
@@ -78,3 +87,10 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
         result ?: TIMEOUT
     }
 }
+
+/**
+ * The first preparation may create the session; every later recheck must see that exact session.
+ * A session that replaced it between the two calls is a failure, not a new credential.
+ */
+internal fun preparationSessionMatches(expectedEpoch: Long, currentEpoch: Long): Boolean =
+    expectedEpoch == 0L || expectedEpoch == currentEpoch

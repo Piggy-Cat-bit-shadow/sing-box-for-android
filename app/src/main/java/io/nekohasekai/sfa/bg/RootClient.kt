@@ -56,6 +56,8 @@ object RootClient {
         autoRedirectService = service
     }
 
+    fun preparedAutoRedirectEpoch(): Long = autoRedirectEpoch.get()
+
     fun isServiceConnected(): Boolean = service != null && _serviceConnected.value
 
     private var service: IRootService? = null

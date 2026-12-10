@@ -37,4 +37,14 @@ class BinderSessionEpochTest {
         assertFalse(sessions.matchesPrepared(prepared))
         assertTrue(sessions.matchesPrepared(replacement))
     }
+
+    @Test
+    fun recheckRejectsAReplacementBetweenPrepareAndRecheck() {
+        // First preparation: no saved session yet.
+        assertTrue(preparationSessionMatches(0L, 7L))
+        // Same session on recheck.
+        assertTrue(preparationSessionMatches(7L, 7L))
+        // A replaced before the recheck started: the saved session is no longer current.
+        assertFalse(preparationSessionMatches(7L, 8L))
+    }
 }
