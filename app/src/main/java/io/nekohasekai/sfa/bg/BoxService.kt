@@ -39,6 +39,7 @@ import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.vendor.Vendor
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     var fileDescriptor: ParcelFileDescriptor? = null
 
     private val status = MutableLiveData(Status.Stopped)
+
+    // A start can be stopped while it is still inside the Root preparation (status Starting).
+    // The blocking bridge call cannot be interrupted, so the start records the generation it
+    // began with and re-checks it before publishing Started; a stop bumps the generation and the
+    // late start closes whatever it started instead of resurrecting the service.
+    private val startGeneration = AtomicLong(0)
     private val binder = ServiceBinder(status)
     private val notification = ServiceNotification(status, service)
     private lateinit var commandServer: CommandServer
@@ -210,6 +217,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     private var lastProfileName = ""
 
     private suspend fun startService() {
+        val startGenerationAtEntry = startGeneration.incrementAndGet()
         try {
             val selectedProfileId = Settings.selectedProfile
             if (selectedProfileId == -1L) {
@@ -261,6 +269,15 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 )
             } catch (e: Exception) {
                 stopAndAlert(Alert.CreateService, rootPreparationErrorText(e.message))
+                return
+            }
+
+            if (startGeneration.get() != startGenerationAtEntry) {
+                // A stop arrived while the bridge was preparing/starting. The blocking call could
+                // not be interrupted; close what it may have started and do not publish Started.
+                closeService()
+                status.postValue(Status.Stopped)
+                service.stopSelf()
                 return
             }
 
@@ -404,6 +421,14 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     @OptIn(DelicateCoroutinesApi::class)
     private fun stopService() {
+        if (status.value == Status.Starting) {
+            startGeneration.incrementAndGet()
+            status.value = Status.Stopping
+            notification.close()
+            service.stopSelf()
+            status.value = Status.Stopped
+            return
+        }
         if (status.value != Status.Started) return
         status.value = Status.Stopping
         if (receiverRegistered) {
