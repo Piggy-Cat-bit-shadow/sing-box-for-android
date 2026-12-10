@@ -59,7 +59,6 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
                 if (!preparationSessionMatches(expectedEpoch, RootClient.currentConnectionEpoch())) {
                     return@withLock fail(BINDER_DISCONNECTED)
                 }
-                val epochBeforeBind = RootClient.currentConnectionEpoch()
                 val service = try {
                     RootClient.bindService()
                 } catch (e: IOException) {
@@ -83,9 +82,10 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
                 if (!preparationSessionMatches(expectedEpoch, epochAfterBind)) {
                     return@withLock fail(BINDER_DISCONNECTED)
                 }
-                if (epochBeforeBind != 0L && epochAfterBind != epochBeforeBind) {
-                    return@withLock fail(BINDER_DISCONNECTED)
-                }
+                // A fresh apply (expectedEpoch == 0) may legitimately bind after the previous
+                // session was disconnected: the disconnect advanced the epoch and this bind
+                // advanced it again. Only a recheck of an existing credential is pinned to the
+                // exact session A it prepared.
                 RootClient.markAutoRedirectPrepared(epochAfterBind, service)
                 READY
             }

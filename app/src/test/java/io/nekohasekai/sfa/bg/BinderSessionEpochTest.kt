@@ -47,4 +47,18 @@ class BinderSessionEpochTest {
         // A replaced before the recheck started: the saved session is no longer current.
         assertFalse(preparationSessionMatches(7L, 8L))
     }
+
+    @Test
+    fun freshApplyAfterDisconnectAndRebindIsAllowed() {
+        val sessions = BinderSessionEpoch()
+        val a = sessions.begin()
+        // A disconnected while B was not connected; the epoch advanced.
+        sessions.disconnected(a)
+        // The next independent apply binds B; that is a second advance.
+        val b = sessions.begin()
+        // A fresh apply has no saved credential (expected 0), so B is allowed.
+        assertTrue(preparationSessionMatches(0L, b))
+        // The old apply's recheck of A is still rejected.
+        assertFalse(preparationSessionMatches(a, b))
+    }
 }
