@@ -39,52 +39,61 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
         // must not start after the mutex is acquired, or a queued request could wait minutes.
         val result = withTimeoutOrNull(PREPARE_TIMEOUT_MS) {
             prepareMutex.withLock {
+                fun fail(code: Int): Int {
+                    // A rejected preparation must not pin the old epoch: the next apply has to be
+                    // free to bind the current session.
+                    RootClient.clearAutoRedirectPrepared()
+                    return code
+                }
                 val rootAvailable = try {
                     RootClient.checkRootAvailable()
                 } catch (_: Exception) {
-                    return@withLock UNKNOWN
+                    return@withLock fail(UNKNOWN)
                 }
                 if (!rootAvailable) {
-                    return@withLock NO_ROOT
+                    return@withLock fail(NO_ROOT)
                 }
                 // Recheck must verify the session the FIRST call saved, not silently adopt a
                 // session that replaced it between Prepare and Recheck.
                 val expectedEpoch = RootClient.preparedAutoRedirectEpoch()
                 if (!preparationSessionMatches(expectedEpoch, RootClient.currentConnectionEpoch())) {
-                    return@withLock BINDER_DISCONNECTED
+                    return@withLock fail(BINDER_DISCONNECTED)
                 }
                 val epochBeforeBind = RootClient.currentConnectionEpoch()
                 val service = try {
                     RootClient.bindService()
                 } catch (e: IOException) {
-                    return@withLock when {
+                    return@withLock fail(when {
                         e.message?.contains("permission", ignoreCase = true) == true -> DENIED
                         e.message?.contains("binder", ignoreCase = true) == true -> BINDER_DISCONNECTED
                         else -> UNKNOWN
-                    }
+                    })
                 } catch (_: SecurityException) {
-                    return@withLock DENIED
+                    return@withLock fail(DENIED)
                 } catch (_: Exception) {
-                    return@withLock UNKNOWN
+                    return@withLock fail(UNKNOWN)
                 }
                 // A Binder that died or was replaced while the bind returned is not a ready
                 // capability. The second (recheck) call must see the exact same session it
                 // prepared; a replacement is a failure, never a silent re-bind.
                 if (!RootClient.isServiceConnected()) {
-                    return@withLock BINDER_DISCONNECTED
+                    return@withLock fail(BINDER_DISCONNECTED)
                 }
                 val epochAfterBind = RootClient.currentConnectionEpoch()
                 if (!preparationSessionMatches(expectedEpoch, epochAfterBind)) {
-                    return@withLock BINDER_DISCONNECTED
+                    return@withLock fail(BINDER_DISCONNECTED)
                 }
                 if (epochBeforeBind != 0L && epochAfterBind != epochBeforeBind) {
-                    return@withLock BINDER_DISCONNECTED
+                    return@withLock fail(BINDER_DISCONNECTED)
                 }
                 RootClient.markAutoRedirectPrepared(epochAfterBind, service)
                 READY
             }
         }
-        result ?: TIMEOUT
+        result ?: run {
+            RootClient.clearAutoRedirectPrepared()
+            TIMEOUT
+        }
     }
 }
 

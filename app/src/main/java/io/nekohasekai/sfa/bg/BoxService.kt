@@ -282,6 +282,14 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             }
             val requestId = UUID.randomUUID().toString()
             activeApplyRequestId = requestId
+            if (!startGeneration.isCurrent(startGenerationAtEntry)) {
+                // The Stop raced the pre-bridge check; the request id is now visible to Stop,
+                // but do not enter Go at all.
+                activeApplyRequestId = null
+                status.postValue(Status.Stopped)
+                service.stopSelf()
+                return
+            }
             val outcome = try {
                 JSONObject(
                     commandServer.applyServiceChangeReportWithRequest(requestId, content, overrides).value,

@@ -20,7 +20,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -45,18 +44,19 @@ object RootClient {
     // clear the new connection or publish a service. The auto-redirect credential stores the epoch
     // and the exact service it was prepared on, so the TUN start cannot silently use a new session.
     private val sessions = BinderSessionEpoch()
-    private val autoRedirectEpoch = AtomicLong(0)
-    @Volatile
-    private var autoRedirectService: IRootService? = null
+    private val autoRedirect = PreparedAutoRedirect<IRootService>()
 
     fun currentConnectionEpoch(): Long = sessions.current
 
     fun markAutoRedirectPrepared(epoch: Long, service: IRootService) {
-        autoRedirectEpoch.set(epoch)
-        autoRedirectService = service
+        autoRedirect.mark(epoch, service)
     }
 
-    fun preparedAutoRedirectEpoch(): Long = autoRedirectEpoch.get()
+    fun preparedAutoRedirectEpoch(): Long = autoRedirect.expectedEpoch()
+
+    fun clearAutoRedirectPrepared() {
+        autoRedirect.clear()
+    }
 
     fun isServiceConnected(): Boolean = service != null && _serviceConnected.value
 
@@ -228,10 +228,9 @@ object RootClient {
         // Consume the exact session the preparation/recheck observed. Calling bindService() here
         // could silently attach to a replacement connection; the TUN must not be created on a
         // Binder that was never prepared.
-        val preparedEpoch = autoRedirectEpoch.getAndSet(0)
-        val svc = autoRedirectService
-        autoRedirectService = null
-        if (preparedEpoch == 0L || !sessions.matchesPrepared(preparedEpoch) || svc == null || !isServiceConnected()) {
+        val (preparedEpoch, svc) = autoRedirect.take()
+            ?: throw IOException("the Root capability was not prepared for this start")
+        if (!sessions.matchesPrepared(preparedEpoch) || !isServiceConnected()) {
             throw IOException("the Root Binder session changed after the capability was prepared")
         }
         try {
