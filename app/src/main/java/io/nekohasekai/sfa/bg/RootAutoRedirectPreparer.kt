@@ -47,8 +47,8 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
                 if (!rootAvailable) {
                     return@withLock NO_ROOT
                 }
-                val generationBeforeBind = RootClient.currentServiceGeneration()
-                try {
+                val epochBeforeBind = RootClient.currentConnectionEpoch()
+                val service = try {
                     RootClient.bindService()
                 } catch (e: IOException) {
                     return@withLock when {
@@ -62,15 +62,16 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
                     return@withLock UNKNOWN
                 }
                 // A Binder that died or was replaced while the bind returned is not a ready
-                // capability. One successful bind increments by one; an already-connected service
-                // leaves the generation unchanged. Any other delta is a disconnect/rebind race.
+                // capability. The second (recheck) call must see the exact same session it
+                // prepared; a replacement is a failure, never a silent re-bind.
                 if (!RootClient.isServiceConnected()) {
                     return@withLock BINDER_DISCONNECTED
                 }
-                val generationAfterBind = RootClient.currentServiceGeneration()
-                if (generationAfterBind != generationBeforeBind && generationAfterBind != generationBeforeBind + 1) {
+                val epochAfterBind = RootClient.currentConnectionEpoch()
+                if (epochBeforeBind != 0L && epochAfterBind != epochBeforeBind) {
                     return@withLock BINDER_DISCONNECTED
                 }
+                RootClient.markAutoRedirectPrepared(epochAfterBind, service)
                 READY
             }
         }

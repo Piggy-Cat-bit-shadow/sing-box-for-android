@@ -40,12 +40,21 @@ object RootClient {
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected
 
-    // Incremented on every successful bind and every disconnect/unbind. A preparation that binds
-    // must hand the generation it observed to the platform path; a Binder that died or was rebound
-    // in between makes the answer stale instead of silently using the new session.
-    private val serviceGeneration = AtomicLong(0)
+    // Every bind attempt gets a monotonically increasing epoch. A callback whose epoch is not the
+    // current one is a late answer from a connection that was already unbound/replaced; it must not
+    // clear the new connection or publish a service. The auto-redirect credential stores the epoch
+    // and the exact service it was prepared on, so the TUN start cannot silently use a new session.
+    private val sessions = BinderSessionEpoch()
+    private val autoRedirectEpoch = AtomicLong(0)
+    @Volatile
+    private var autoRedirectService: IRootService? = null
 
-    fun currentServiceGeneration(): Long = serviceGeneration.get()
+    fun currentConnectionEpoch(): Long = sessions.current
+
+    fun markAutoRedirectPrepared(epoch: Long, service: IRootService) {
+        autoRedirectEpoch.set(epoch)
+        autoRedirectService = service
+    }
 
     fun isServiceConnected(): Boolean = service != null && _serviceConnected.value
 
@@ -74,23 +83,34 @@ object RootClient {
             throw IOException("permission denied")
         }
 
+        val epoch = sessions.begin()
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { continuation ->
                 val conn = object : ServiceConnection {
                     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                        if (!sessions.isCurrent(epoch)) {
+                            // A timed-out/cancelled bind answered late. It must not publish a
+                            // service or satisfy a later preparation.
+                            RootService.unbind(this)
+                            return
+                        }
                         val svc = IRootService.Stub.asInterface(binder)
                         service = svc
                         connection = this
                         _serviceConnected.value = true
-                        serviceGeneration.incrementAndGet()
                         continuation.resume(svc)
                     }
 
                     override fun onServiceDisconnected(name: ComponentName?) {
+                        if (!sessions.isCurrent(epoch)) {
+                            // An old connection's death arriving after a replacement is not the
+                            // current session's death.
+                            return
+                        }
+                        sessions.disconnected(epoch)
                         service = null
                         connection = null
                         _serviceConnected.value = false
-                        serviceGeneration.incrementAndGet()
                     }
                 }
 
@@ -121,6 +141,7 @@ object RootClient {
                 }
 
                 continuation.invokeOnCancellation {
+                    sessions.cancel(epoch)
                     RootService.unbind(conn)
                 }
             }
@@ -129,11 +150,11 @@ object RootClient {
 
     fun unbindService() {
         connection?.let {
+            sessions.invalidate()
             RootService.unbind(it)
             connection = null
             service = null
             _serviceConnected.value = false
-            serviceGeneration.incrementAndGet()
         }
     }
 
@@ -202,7 +223,15 @@ object RootClient {
     }
 
     suspend fun startAutoRedirect(options: ByteArray, handler: IAutoRedirectHandler): IAutoRedirectSession {
-        val svc = bindService()
+        // Consume the exact session the preparation/recheck observed. Calling bindService() here
+        // could silently attach to a replacement connection; the TUN must not be created on a
+        // Binder that was never prepared.
+        val preparedEpoch = autoRedirectEpoch.getAndSet(0)
+        val svc = autoRedirectService
+        autoRedirectService = null
+        if (preparedEpoch == 0L || !sessions.matchesPrepared(preparedEpoch) || svc == null || !isServiceConnected()) {
+            throw IOException("the Root Binder session changed after the capability was prepared")
+        }
         try {
             return svc.startAutoRedirect(options, handler)
         } catch (e: RemoteException) {
@@ -224,3 +253,4 @@ object RootClient {
         RuntimeException(this)
     }
 }
+

@@ -39,7 +39,6 @@ import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.vendor.Vendor
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +90,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     // The blocking bridge call cannot be interrupted, so the start records the generation it
     // began with and re-checks it before publishing Started; a stop bumps the generation and the
     // late start closes whatever it started instead of resurrecting the service.
-    private val startGeneration = AtomicLong(0)
+    private val startGeneration = StartGeneration()
     private val binder = ServiceBinder(status)
     private val notification = ServiceNotification(status, service)
     private lateinit var commandServer: CommandServer
@@ -216,8 +215,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     private var lastProfileName = ""
 
-    private suspend fun startService() {
-        val startGenerationAtEntry = startGeneration.incrementAndGet()
+    private suspend fun startService(startGenerationAtEntry: Long) {
         try {
             val selectedProfileId = Settings.selectedProfile
             if (selectedProfileId == -1L) {
@@ -272,7 +270,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 return
             }
 
-            if (startGeneration.get() != startGenerationAtEntry) {
+            if (!startGeneration.isCurrent(startGenerationAtEntry)) {
                 // A stop arrived while the bridge was preparing/starting. The blocking call could
                 // not be interrupted; close what it may have started and do not publish Started.
                 closeService()
@@ -422,7 +420,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     @OptIn(DelicateCoroutinesApi::class)
     private fun stopService() {
         if (status.value == Status.Starting) {
-            startGeneration.incrementAndGet()
+            startGeneration.cancel()
             status.value = Status.Stopping
             notification.close()
             service.stopSelf()
@@ -520,6 +518,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             receiverRegistered = true
         }
 
+        val startGenerationAtEntry = startGeneration.begin()
         GlobalScope.launch(Dispatchers.IO) {
             Settings.startedByUser = true
             try {
@@ -529,7 +528,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 stopAndAlert(Alert.StartCommandServer, e.message)
                 return@launch
             }
-            startService()
+            startService(startGenerationAtEntry)
         }
         return Service.START_NOT_STICKY
     }
@@ -610,3 +609,4 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     override fun connectSSHAgent(): Int = -1
 }
+
