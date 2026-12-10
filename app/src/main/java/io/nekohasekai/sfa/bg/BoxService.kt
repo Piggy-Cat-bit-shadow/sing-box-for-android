@@ -91,6 +91,18 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     // began with and re-checks it before publishing Started; a stop bumps the generation and the
     // late start closes whatever it started instead of resurrecting the service.
     private val startGeneration = StartGeneration()
+
+    // The apply request id the bridge is currently running, if any. A Stop cancels it so Go can
+    // release the Root preparation and retain the old instance instead of creating a TUN.
+    @Volatile
+    private var activeApplyRequestId: String? = null
+
+    private fun cancelActiveApply() {
+        val requestId = activeApplyRequestId ?: return
+        if (this::commandServer.isInitialized) {
+            commandServer.cancelServiceChange(requestId)
+        }
+    }
     private val binder = ServiceBinder(status)
     private val notification = ServiceNotification(status, service)
     private lateinit var commandServer: CommandServer
@@ -216,6 +228,13 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     private var lastProfileName = ""
 
     private suspend fun startService(startGenerationAtEntry: Long) {
+        // The task may only be scheduled after a Stop. Do not even enter the bridge in that case:
+        // no Go start, no TUN, no transient service.
+        if (!startGeneration.isCurrent(startGenerationAtEntry)) {
+            status.postValue(Status.Stopped)
+            service.stopSelf()
+            return
+        }
         try {
             val selectedProfileId = Settings.selectedProfile
             if (selectedProfileId == -1L) {
@@ -248,34 +267,52 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 }
             }
 
-            try {
-                commandServer.startOrReloadService(
-                    content,
-                    OverrideOptions().apply {
-                        autoRedirect = Settings.autoRedirect
-                        if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
-                            val appList = Settings.getEffectivePerAppProxyList()
-                            if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
-                                includePackage =
-                                    PlatformInterfaceWrapper.StringArray((appList + Application.application.packageName).iterator())
-                            } else {
-                                excludePackage =
-                                    PlatformInterfaceWrapper.StringArray((appList - Application.application.packageName).iterator())
-                            }
-                        }
-                    },
+            val overrides = OverrideOptions().apply {
+                autoRedirect = Settings.autoRedirect
+                if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
+                    val appList = Settings.getEffectivePerAppProxyList()
+                    if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
+                        includePackage =
+                            PlatformInterfaceWrapper.StringArray((appList + Application.application.packageName).iterator())
+                    } else {
+                        excludePackage =
+                            PlatformInterfaceWrapper.StringArray((appList - Application.application.packageName).iterator())
+                    }
+                }
+            }
+            val requestId = UUID.randomUUID().toString()
+            activeApplyRequestId = requestId
+            val outcome = try {
+                JSONObject(
+                    commandServer.applyServiceChangeReportWithRequest(requestId, content, overrides).value,
                 )
             } catch (e: Exception) {
-                stopAndAlert(Alert.CreateService, rootPreparationErrorText(e.message))
+                if (!startGeneration.isCurrent(startGenerationAtEntry)) {
+                    closeService()
+                    status.postValue(Status.Stopped)
+                    service.stopSelf()
+                } else {
+                    stopAndAlert(Alert.CreateService, rootPreparationErrorText(e.message))
+                }
                 return
+            } finally {
+                if (activeApplyRequestId == requestId) {
+                    activeApplyRequestId = null
+                }
             }
 
             if (!startGeneration.isCurrent(startGenerationAtEntry)) {
-                // A stop arrived while the bridge was preparing/starting. The blocking call could
-                // not be interrupted; close what it may have started and do not publish Started.
+                // A stop arrived while the bridge was preparing/starting. The request was
+                // cancelled; close anything it may have started and do not publish Started.
                 closeService()
                 status.postValue(Status.Stopped)
                 service.stopSelf()
+                return
+            }
+            if (!outcome.optBoolean("ok", false)) {
+                val report = outcome.optJSONObject("report")
+                val reason = outcome.optString("error").ifEmpty { report?.optString("reason").orEmpty() }
+                stopAndAlert(Alert.CreateService, rootPreparationErrorText(reason))
                 return
             }
 
@@ -304,6 +341,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     }
 
     override fun serviceStop() {
+        cancelActiveApply()
         notification.close()
         status.postValue(Status.Starting)
         val pfd = fileDescriptor
@@ -355,10 +393,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 }
             }
         }
+        val requestId = UUID.randomUUID().toString()
+        activeApplyRequestId = requestId
         val outcome = try {
             JSONObject(
                 commandServer.applyServiceChangeReportWithRequest(
-                    UUID.randomUUID().toString(),
+                    requestId,
                     content,
                     overrides,
                 ).value,
@@ -366,6 +406,10 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         } catch (e: Exception) {
             stopAndAlert(Alert.CreateService, rootPreparationErrorText(e.message))
             return
+        } finally {
+            if (activeApplyRequestId == requestId) {
+                activeApplyRequestId = null
+            }
         }
         val ok = outcome.optBoolean("ok", false)
         if (!ok) {
@@ -419,6 +463,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     @OptIn(DelicateCoroutinesApi::class)
     private fun stopService() {
+        cancelActiveApply()
         if (status.value == Status.Starting) {
             startGeneration.cancel()
             status.value = Status.Stopping
