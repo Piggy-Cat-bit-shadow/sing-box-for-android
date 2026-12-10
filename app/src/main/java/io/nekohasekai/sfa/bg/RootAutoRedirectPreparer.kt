@@ -35,32 +35,45 @@ object RootAutoRedirectPreparer : PlatformAutoRedirectPreparer {
     private val prepareMutex = Mutex()
 
     override fun prepareAutoRedirect(): Int = runBlocking(Dispatchers.IO) {
-        prepareMutex.withLock {
-            val result = withTimeoutOrNull(PREPARE_TIMEOUT_MS) {
+        // The budget covers both queuing behind an earlier preparation and the su/bind work. It
+        // must not start after the mutex is acquired, or a queued request could wait minutes.
+        val result = withTimeoutOrNull(PREPARE_TIMEOUT_MS) {
+            prepareMutex.withLock {
                 val rootAvailable = try {
                     RootClient.checkRootAvailable()
                 } catch (_: Exception) {
-                    return@withTimeoutOrNull UNKNOWN
+                    return@withLock UNKNOWN
                 }
                 if (!rootAvailable) {
-                    return@withTimeoutOrNull NO_ROOT
+                    return@withLock NO_ROOT
                 }
+                val generationBeforeBind = RootClient.currentServiceGeneration()
                 try {
                     RootClient.bindService()
-                    READY
                 } catch (e: IOException) {
-                    when {
+                    return@withLock when {
                         e.message?.contains("permission", ignoreCase = true) == true -> DENIED
                         e.message?.contains("binder", ignoreCase = true) == true -> BINDER_DISCONNECTED
                         else -> UNKNOWN
                     }
                 } catch (_: SecurityException) {
-                    DENIED
+                    return@withLock DENIED
                 } catch (_: Exception) {
-                    UNKNOWN
+                    return@withLock UNKNOWN
                 }
+                // A Binder that died or was replaced while the bind returned is not a ready
+                // capability. One successful bind increments by one; an already-connected service
+                // leaves the generation unchanged. Any other delta is a disconnect/rebind race.
+                if (!RootClient.isServiceConnected()) {
+                    return@withLock BINDER_DISCONNECTED
+                }
+                val generationAfterBind = RootClient.currentServiceGeneration()
+                if (generationAfterBind != generationBeforeBind && generationAfterBind != generationBeforeBind + 1) {
+                    return@withLock BINDER_DISCONNECTED
+                }
+                READY
             }
-            result ?: TIMEOUT
         }
+        result ?: TIMEOUT
     }
 }

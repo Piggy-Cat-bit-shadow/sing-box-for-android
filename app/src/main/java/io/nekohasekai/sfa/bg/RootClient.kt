@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -38,6 +39,15 @@ object RootClient {
 
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected
+
+    // Incremented on every successful bind and every disconnect/unbind. A preparation that binds
+    // must hand the generation it observed to the platform path; a Binder that died or was rebound
+    // in between makes the answer stale instead of silently using the new session.
+    private val serviceGeneration = AtomicLong(0)
+
+    fun currentServiceGeneration(): Long = serviceGeneration.get()
+
+    fun isServiceConnected(): Boolean = service != null && _serviceConnected.value
 
     private var service: IRootService? = null
     private var connection: ServiceConnection? = null
@@ -72,6 +82,7 @@ object RootClient {
                         service = svc
                         connection = this
                         _serviceConnected.value = true
+                        serviceGeneration.incrementAndGet()
                         continuation.resume(svc)
                     }
 
@@ -79,6 +90,7 @@ object RootClient {
                         service = null
                         connection = null
                         _serviceConnected.value = false
+                        serviceGeneration.incrementAndGet()
                     }
                 }
 
@@ -121,6 +133,7 @@ object RootClient {
             connection = null
             service = null
             _serviceConnected.value = false
+            serviceGeneration.incrementAndGet()
         }
     }
 

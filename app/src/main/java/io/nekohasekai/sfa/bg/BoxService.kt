@@ -37,6 +37,8 @@ import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.vendor.Vendor
+import org.json.JSONObject
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -327,23 +329,47 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 notification.show(lastProfileName, R.string.status_waiting_root)
             }
         }
-        try {
-            commandServer.startOrReloadService(
-                content,
-                OverrideOptions().apply {
-                    autoRedirect = Settings.autoRedirect
-                    if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
-                        val appList = Settings.getEffectivePerAppProxyList()
-                        if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
-                            includePackage = PlatformInterfaceWrapper.StringArray((appList + Application.application.packageName).iterator())
-                        } else {
-                            excludePackage = PlatformInterfaceWrapper.StringArray((appList - Application.application.packageName).iterator())
-                        }
-                    }
-                },
+        val overrides = OverrideOptions().apply {
+            autoRedirect = Settings.autoRedirect
+            if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
+                val appList = Settings.getEffectivePerAppProxyList()
+                if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
+                    includePackage = PlatformInterfaceWrapper.StringArray((appList + Application.application.packageName).iterator())
+                } else {
+                    excludePackage = PlatformInterfaceWrapper.StringArray((appList - Application.application.packageName).iterator())
+                }
+            }
+        }
+        val outcome = try {
+            JSONObject(
+                commandServer.applyServiceChangeReportWithRequest(
+                    UUID.randomUUID().toString(),
+                    content,
+                    overrides,
+                ).value,
             )
         } catch (e: Exception) {
-            stopAndAlert(Alert.CreateService, e.message)
+            stopAndAlert(Alert.CreateService, rootPreparationErrorText(e.message))
+            return
+        }
+        val ok = outcome.optBoolean("ok", false)
+        if (!ok) {
+            val report = outcome.optJSONObject("report")
+            val retained = report?.optBoolean("retained", false) == true
+            val reason = outcome.optString("error").ifEmpty { report?.optString("reason").orEmpty() }
+            val message = rootPreparationErrorText(reason)
+            if (retained) {
+                // The daemon kept the previous instance: the client must not stop it just because
+                // this reload was refused. Show the reason and leave the running configuration.
+                withContext(Dispatchers.Main) {
+                    binder.broadcast { callback ->
+                        callback.onServiceAlert(Alert.CreateService.ordinal, message)
+                    }
+                    notification.show(lastProfileName, R.string.status_started)
+                }
+            } else {
+                stopAndAlert(Alert.CreateService, message)
+            }
             return
         }
 
