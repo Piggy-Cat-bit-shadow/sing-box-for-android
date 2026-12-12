@@ -12,6 +12,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -55,6 +57,32 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     companion object {
         private const val PROFILE_UPDATE_INTERVAL = 15L * 60 * 1000 // 15 minutes in milliseconds
         private const val TAG = "BoxService"
+
+// One monotonic origin per process, so a fact line can be ordered against the core's own lines without trusting
+// a wall clock that the emulator moves under the test.
+private val platformFactOriginNanos = SystemClock.elapsedRealtimeNanos()
+
+/**
+ * Records that a platform fact reached this process, and what happened to it.
+ *
+ * # Why the client has to say this
+ *
+ * The order the platform delivers its facts in cannot be reconstructed after the fact: the trim callback, the
+ * activity lifecycle and the screen broadcast arrive on different threads, and the core's own line for a fact is
+ * written after the fact has already crossed into Go. Without a line on THIS side, a gap between "the system sent
+ * it" and "the core received it" is invisible, and a delivered fact that the core silently dropped looks the same
+ * as a fact that was never delivered.
+ *
+ * Every line carries the pid, the process's monotonic clock, the event name and its value, on one debug tag, so a
+ * single `adb logcat -s BoxService` gives the timeline.
+ */
+private fun recordPlatformFact(event: String, value: Any?) {
+    Log.d(
+        TAG,
+        "platform-fact pid=${Process.myPid()} t=${SystemClock.elapsedRealtimeNanos() - platformFactOriginNanos}ns " +
+            "$event=$value",
+    )
+}
 
         @OptIn(DelicateCoroutinesApi::class)
         fun start() = GlobalScope.launch(Dispatchers.Main.immediate) {
@@ -143,7 +171,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                         // An unlock is the one event that says "the user is here again" without
                         // guessing: the core turns it into a nudge, not into a policy change.
                         if (::platformEvents.isInitialized) {
-                            idleModeScope.launch { reportFact { platformEvents.reportDeviceWake() } }
+                            idleModeScope.launch { reportFact("device.wake", "reported") { platformEvents.reportDeviceWake() } }
                         }
                     }
                 }
@@ -179,16 +207,20 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         // of an assumption.
         platformFactJobs +=
             idleModeScope.launch {
-                reportFact { platformEvents.setAppForeground(AppLifecycleObserver.isForeground.value) }
-                reportFact { platformEvents.setScreenOn(AppLifecycleObserver.isScreenOn.value) }
+                reportFact("app.foreground.seed", AppLifecycleObserver.isForeground.value) {
+                        platformEvents.setAppForeground(AppLifecycleObserver.isForeground.value)
+                    }
+                reportFact("screen.seed", AppLifecycleObserver.isScreenOn.value) {
+                        platformEvents.setScreenOn(AppLifecycleObserver.isScreenOn.value)
+                    }
                 platformFactJobs += launch {
                     AppLifecycleObserver.isForeground.collect { foreground ->
-                        reportFact { platformEvents.setAppForeground(foreground) }
+                        reportFact("app.foreground", foreground) { platformEvents.setAppForeground(foreground) }
                     }
                 }
                 platformFactJobs += launch {
                     AppLifecycleObserver.isScreenOn.collect { screenOn ->
-                        reportFact { platformEvents.setScreenOn(screenOn) }
+                        reportFact("screen.on", screenOn) { platformEvents.setScreenOn(screenOn) }
                     }
                 }
             }
@@ -200,8 +232,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
      * `PlatformEvents.close()` makes later facts no-ops, so a fact that loses the race is not an
      * error to surface - the same contract the trim path already documents.
      */
-    private inline fun reportFact(crossinline fact: () -> Unit) {
-        runCatching { fact() }.onFailure { Log.w(TAG, "android: platform fact: ${it.message}") }
+    private inline fun reportFact(event: String, value: Any?, crossinline fact: () -> Unit) {
+        recordPlatformFact("$event.invoke", value)
+        val outcome = runCatching { fact() }
+        recordPlatformFact("$event.return", outcome.isSuccess)
+        outcome.onFailure { Log.w(TAG, "android: platform fact: ${it.message}") }
     }
 
     /**
@@ -216,12 +251,20 @@ class BoxService(private val service: Service, private val platformInterface: Pl
      * reported from `idleModeScope` (the same background executor the pause/wake facts use).
      */
     internal fun onTrimMemory(level: Int) {
-        if (!::platformEvents.isInitialized) return
+        // Arrival first, on the platform's own thread: this is the only line that says the SYSTEM delivered the
+        // callback, as opposed to the queue below having run it.
+        recordPlatformFact("trim.callback", level)
+        if (!::platformEvents.isInitialized) {
+            recordPlatformFact("trim.dropped", "no-platform-events")
+            return
+        }
         idleModeScope.launch {
             // A callback can still arrive while the service is being torn down. Close() makes later
             // facts no-ops, so this is a race to swallow rather than an error to surface.
-            runCatching { platformEvents.memoryTrim(level) }
-                .onFailure { Log.w(TAG, "android: memory trim: ${it.message}") }
+            recordPlatformFact("trim.invoke", level)
+            val outcome = runCatching { platformEvents.memoryTrim(level) }
+            recordPlatformFact("trim.return", outcome.isSuccess)
+            outcome.onFailure { Log.w(TAG, "android: memory trim: ${it.message}") }
         }
     }
 
