@@ -30,6 +30,7 @@ import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
+import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.MainActivity
 import io.nekohasekai.sfa.constant.Action
@@ -77,6 +78,14 @@ private val platformFactOriginNanos = SystemClock.elapsedRealtimeNanos()
  * single `adb logcat -s BoxService` gives the timeline.
  */
 private fun recordPlatformFact(event: String, value: Any?) {
+    // DEBUG BUILDS ONLY. These lines exist so the delivery order can be read off a device (PW08), and a release
+    // build has no reason to write a line per platform fact - on a user's phone that is noise in logcat and a
+    // line of state in a log a bug report may carry. `if` on a constant is folded out by the compiler, so the
+    // release build carries no branch either; the replay entry point (`scripts/ci/pw08-android-order.sh`) builds
+    // and installs a debug APK, which is where the lines are wanted.
+    if (!BuildConfig.DEBUG) {
+        return
+    }
     Log.d(
         TAG,
         "platform-fact pid=${Process.myPid()} t=${SystemClock.elapsedRealtimeNanos() - platformFactOriginNanos}ns " +
