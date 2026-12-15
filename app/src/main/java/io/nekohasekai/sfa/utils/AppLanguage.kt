@@ -40,7 +40,7 @@ object AppLanguage {
     fun available(context: Context): List<String> {
         val rawTags = loadSupportedLocaleTags(context)
         val normalized = normalizeAvailableLocales(rawTags)
-        val displayNames = normalized.associateWith { name(it) }
+        val displayNames = normalized.associateWith { displayName(it) }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val collator = IcuCollator.getInstance()
             normalized.sortedWith { left, right ->
@@ -78,7 +78,7 @@ object AppLanguage {
         applyCoreLocale(context)
     }
 
-    fun name(code: String): String {
+    fun displayName(code: String): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val locale = ULocale.forLanguageTag(code)
             return LocaleDisplayNames.getInstance(

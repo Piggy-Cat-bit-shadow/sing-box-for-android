@@ -554,7 +554,7 @@ fun AppSettingsScreen(
                         )
                     },
                     supportingContent = {
-                        val displayName = currentLocaleTag?.let { AppLanguage.name(it) }
+                        val displayName = currentLocaleTag?.let { AppLanguage.displayName(it) }
                             ?: stringResource(R.string.system_default)
                         Text(displayName, style = MaterialTheme.typography.bodyMedium)
                     },
@@ -1521,7 +1521,7 @@ private fun LanguageDialog(
     val systemDefaultLabel = stringResource(R.string.system_default)
     val choices = remember(availableLocales, systemDefaultLabel) {
         listOf<Pair<String?, String>>(null to systemDefaultLabel) +
-            availableLocales.map { it to AppLanguage.name(it) }
+            availableLocales.map { it to AppLanguage.displayName(it) }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
