@@ -141,7 +141,7 @@ class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() 
     fun setExitNode(endpointTag: String, stableID: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().setTailscaleExitNode(endpointTag, stableID)
+                CommandTarget.useStandaloneClient { it.setTailscaleExitNode(endpointTag, stableID) }
             } catch (e: Exception) {
                 sendErrorMessage(e.message ?: "set exit node failed")
             }
@@ -151,7 +151,7 @@ class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() 
     fun logout(endpointTag: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().tailscaleLogout(endpointTag)
+                CommandTarget.useStandaloneClient { it.tailscaleLogout(endpointTag) }
             } catch (e: Exception) {
                 sendErrorMessage(e.message ?: "logout failed")
             }
@@ -160,7 +160,7 @@ class TailscaleStatusViewModel : BaseViewModel<TailscaleStatusState, Nothing>() 
 
     suspend fun reauthenticate(endpointTag: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            CommandTarget.standaloneClient().tailscaleReauthenticate(endpointTag)
+            CommandTarget.useStandaloneClient { it.tailscaleReauthenticate(endpointTag) }
             true
         } catch (e: Exception) {
             sendErrorMessage(e.message ?: "reauthenticate failed")

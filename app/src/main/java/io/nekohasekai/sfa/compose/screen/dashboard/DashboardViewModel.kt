@@ -576,7 +576,14 @@ class DashboardViewModel :
     private fun reloadSystemProxyStatus() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val status = Libbox.newStandaloneCommandClient().systemProxyStatus
+                val status =
+                    Libbox.newStandaloneCommandClient().let { client ->
+                        try {
+                            client.systemProxyStatus
+                        } finally {
+                            runCatching { client.disconnect() }
+                        }
+                    }
                 withContext(Dispatchers.Main) {
                     updateState {
                         copy(
@@ -618,7 +625,7 @@ class DashboardViewModel :
     fun selectClashMode(mode: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().setClashMode(mode)
+                CommandTarget.useStandaloneClient { it.setClashMode(mode) }
                 // No optimistic write. `setClashMode` is Empty -> Empty: it carries no echo of what
                 // the core actually applied, and a core that refuses the mode (the raw configuration
                 // does not list it) answers nothing at all. The UI therefore follows the core's own

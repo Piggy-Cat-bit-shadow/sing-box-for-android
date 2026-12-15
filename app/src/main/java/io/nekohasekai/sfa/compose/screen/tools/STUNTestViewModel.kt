@@ -63,9 +63,14 @@ class STUNTestViewModel : BaseViewModel<STUNTestState, Nothing>() {
         if (vpnRunning) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    stunSession =
+                    val session =
                         CommandTarget.standaloneClient()
                             .startSTUNTest(server, outboundTag, handler)
+                    if (!currentState.isRunning) {
+                        runCatching { session?.close() }
+                        return@launch
+                    }
+                    stunSession = session
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
                         if (!currentState.isRunning) return@withContext

@@ -40,7 +40,7 @@ class TailscalePingViewModel : BaseViewModel<TailscalePingState, Nothing>() {
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                pingSession =
+                val session =
                     CommandTarget.standaloneClient()
                         .startTailscalePing(
                             endpointTag,
@@ -83,6 +83,11 @@ class TailscalePingViewModel : BaseViewModel<TailscalePingState, Nothing>() {
                                 }
                             },
                         )
+                if (!currentState.isRunning) {
+                    runCatching { session?.close() }
+                    return@launch
+                }
+                pingSession = session
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     if (!currentState.isRunning) return@withContext

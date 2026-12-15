@@ -156,7 +156,7 @@ class TaildropViewModel : BaseViewModel<TaildropInboxState, Nothing>() {
     fun markInboxRead(endpointTag: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().markTaildropInboxRead(endpointTag)
+                CommandTarget.useStandaloneClient { it.markTaildropInboxRead(endpointTag) }
             } catch (e: Exception) {
                 sendErrorMessage(e.message ?: "mark inbox read failed")
             }
@@ -166,7 +166,7 @@ class TaildropViewModel : BaseViewModel<TaildropInboxState, Nothing>() {
     fun cancelReceiving(endpointTag: String, senderID: String, name: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().cancelTaildropReceiving(endpointTag, senderID, name)
+                CommandTarget.useStandaloneClient { it.cancelTaildropReceiving(endpointTag, senderID, name) }
             } catch (e: Exception) {
                 sendErrorMessage(e.message ?: "cancel receiving failed")
             }
@@ -176,7 +176,7 @@ class TaildropViewModel : BaseViewModel<TaildropInboxState, Nothing>() {
     fun delete(endpointTag: String, name: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().deleteTaildropFile(endpointTag, name)
+                CommandTarget.useStandaloneClient { it.deleteTaildropFile(endpointTag, name) }
             } catch (e: Exception) {
                 sendErrorMessage(e.message ?: "delete failed")
             }
@@ -185,19 +185,14 @@ class TaildropViewModel : BaseViewModel<TaildropInboxState, Nothing>() {
 
     fun deleteAll(endpointTag: String, names: List<String>) {
         viewModelScope.launch(Dispatchers.IO) {
-            val client = try {
-                CommandTarget.standaloneClient()
+            try {
+                CommandTarget.useStandaloneClient { client ->
+                    for (name in names) {
+                        client.deleteTaildropFile(endpointTag, name)
+                    }
+                }
             } catch (e: Exception) {
                 sendErrorMessage(e.message ?: "delete failed")
-                return@launch
-            }
-            for (name in names) {
-                try {
-                    client.deleteTaildropFile(endpointTag, name)
-                } catch (e: Exception) {
-                    sendErrorMessage(e.message ?: "delete failed")
-                    return@launch
-                }
             }
         }
     }

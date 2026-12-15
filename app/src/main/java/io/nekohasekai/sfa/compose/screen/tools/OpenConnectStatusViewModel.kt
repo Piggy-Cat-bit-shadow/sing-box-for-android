@@ -181,7 +181,7 @@ class OpenConnectStatusViewModel : BaseViewModel<OpenConnectStatusState, Nothing
                 formValues.add(key, value)
             }
             val response = Libbox.newOpenConnectAuthFormResponse(formValues)
-            CommandTarget.standaloneClient().submitOpenConnectAuthResponse(endpointTag, challengeID, response)
+            CommandTarget.useStandaloneClient { it.submitOpenConnectAuthResponse(endpointTag, challengeID, response) }
             null
         } catch (e: Exception) {
             e.message ?: "submit auth form failed"
@@ -196,7 +196,7 @@ class OpenConnectStatusViewModel : BaseViewModel<OpenConnectStatusState, Nothing
                     browserResult.addCookie(cookie.name, cookie.value)
                 }
                 val response = Libbox.newOpenConnectBrowserAuthResponse(browserResult)
-                CommandTarget.standaloneClient().submitOpenConnectAuthResponse(endpointTag, challengeID, response)
+                CommandTarget.useStandaloneClient { it.submitOpenConnectAuthResponse(endpointTag, challengeID, response) }
             } catch (exception: Exception) {
                 sendErrorMessage(exception.message ?: "submit browser authentication result failed")
             }
@@ -206,7 +206,7 @@ class OpenConnectStatusViewModel : BaseViewModel<OpenConnectStatusState, Nothing
     fun cancelAuthChallenge(endpointTag: String, challengeID: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().cancelOpenConnectAuthChallenge(endpointTag, challengeID)
+                CommandTarget.useStandaloneClient { it.cancelOpenConnectAuthChallenge(endpointTag, challengeID) }
             } catch (exception: Exception) {
                 sendErrorMessage(exception.message ?: "cancel authentication failed")
             }

@@ -39,6 +39,27 @@ object CommandTarget {
         return options
     }
 
+    @PublishedApi
+    internal fun sharedRemoteClient(): io.nekohasekai.libbox.CommandClient? = synchronized(access) {
+        val server = activeRemoteServer ?: return null
+        sharedRemoteClient?.let { return it }
+        Libbox.newStandaloneRemoteCommandClient(libboxOptions(server)).also { sharedRemoteClient = it }
+    }
+
+    // The old gomobile CommandClient has no deterministic close(). For local one-shot
+    // calls, disconnect() in finally is the only way to release the connection; the
+    // shared remote client stays alive for the remote session instead.
+    inline fun <T> useStandaloneClient(block: (io.nekohasekai.libbox.CommandClient) -> T): T {
+        val remoteClient = sharedRemoteClient()
+        if (remoteClient != null) return block(remoteClient)
+        val client = Libbox.newStandaloneCommandClient()
+        try {
+            return block(client)
+        } finally {
+            runCatching { client.disconnect() }
+        }
+    }
+
     // Returns a client for one-shot calls and streamed sessions. In remote mode the
     // client is shared for the whole session — callers must not disconnect it.
     fun standaloneClient(): io.nekohasekai.libbox.CommandClient = synchronized(access) {

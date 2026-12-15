@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicLong
 data class ConnectionsUiState(
     val connections: List<Connection> = emptyList(),
     val allConnections: List<Connection> = emptyList(),
+    val hasActiveConnections: Boolean = false,
     val isLoading: Boolean = false,
     val stateFilter: ConnectionStateFilter = ConnectionStateFilter.Active,
     val sort: ConnectionSort = ConnectionSort.ByDate,
@@ -110,7 +111,7 @@ class ConnectionsViewModel :
                 connectionsGeneration.incrementAndGet()
             }
             updateState {
-                copy(connections = emptyList(), allConnections = emptyList(), isLoading = false)
+                copy(connections = emptyList(), allConnections = emptyList(), hasActiveConnections = false, isLoading = false)
             }
         }
     }
@@ -155,7 +156,7 @@ class ConnectionsViewModel :
     fun closeConnection(connectionId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().closeConnection(connectionId)
+                CommandTarget.useStandaloneClient { it.closeConnection(connectionId) }
                 withContext(Dispatchers.Main) {
                     sendEvent(ConnectionsEvent.ConnectionClosed(connectionId))
                 }
@@ -168,7 +169,7 @@ class ConnectionsViewModel :
     fun closeAllConnections() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().closeConnections()
+                CommandTarget.useStandaloneClient { it.closeConnections() }
                 withContext(Dispatchers.Main) {
                     sendEvent(ConnectionsEvent.AllConnectionsClosed)
                 }
@@ -186,7 +187,7 @@ class ConnectionsViewModel :
             connectionsGeneration.incrementAndGet()
             withContext(Dispatchers.Main) {
                 updateState {
-                    copy(connections = emptyList(), allConnections = emptyList(), isLoading = false)
+                    copy(connections = emptyList(), allConnections = emptyList(), hasActiveConnections = false, isLoading = false)
                 }
             }
         }
@@ -214,6 +215,7 @@ class ConnectionsViewModel :
                     copy(
                         connections = snapshot.connections,
                         allConnections = snapshot.allConnections,
+                        hasActiveConnections = snapshot.hasActiveConnections,
                         isLoading = false,
                     )
                 }
@@ -239,6 +241,7 @@ class ConnectionsViewModel :
                     copy(
                         connections = snapshot.connections,
                         allConnections = snapshot.allConnections,
+                        hasActiveConnections = snapshot.hasActiveConnections,
                         isLoading = false,
                     )
                 }
@@ -270,6 +273,7 @@ class ConnectionsViewModel :
         return ConnectionLists(
             connections = connectionList,
             allConnections = allConnectionList,
+            hasActiveConnections = allConnectionList.any { it.isActive },
         )
     }
 
@@ -280,5 +284,6 @@ class ConnectionsViewModel :
     private data class ConnectionLists(
         val connections: List<Connection>,
         val allConnections: List<Connection>,
+        val hasActiveConnections: Boolean,
     )
 }

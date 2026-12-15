@@ -117,7 +117,7 @@ class NetworkQualityViewModel : BaseViewModel<NetworkQualityState, Nothing>() {
         if (vpnRunning) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    nqSession =
+                    val session =
                         CommandTarget.standaloneClient()
                             .startNetworkQualityTest(
                                 configURL,
@@ -127,6 +127,11 @@ class NetworkQualityViewModel : BaseViewModel<NetworkQualityState, Nothing>() {
                                 http3,
                                 handler,
                             )
+                    if (!currentState.isRunning) {
+                        runCatching { session?.close() }
+                        return@launch
+                    }
+                    nqSession = session
                 } catch (e: Exception) {
                     withContext(Dispatchers.Main) {
                         if (!currentState.isRunning) return@withContext

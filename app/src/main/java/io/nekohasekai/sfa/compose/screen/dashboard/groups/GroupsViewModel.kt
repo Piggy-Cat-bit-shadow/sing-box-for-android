@@ -169,7 +169,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
         }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                CommandTarget.standaloneClient().setGroupExpand(groupTag, newExpanded)
+                CommandTarget.useStandaloneClient { it.setGroupExpand(groupTag, newExpanded) }
             }
         }
     }
@@ -190,7 +190,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
         viewModelScope.launch(Dispatchers.IO) {
             groups.forEach { group ->
                 runCatching {
-                    CommandTarget.standaloneClient().setGroupExpand(group.tag, newExpanded)
+                    CommandTarget.useStandaloneClient { it.setGroupExpand(group.tag, newExpanded) }
                 }
             }
         }
@@ -221,9 +221,9 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val document =
-                    CommandTarget.standaloneClient()
-                        .selectOutboundWithRequest(groupTag, itemTag, requestId, expectedRevision)
-                        .unwrap
+                    CommandTarget.useStandaloneClient {
+                        it.selectOutboundWithRequest(groupTag, itemTag, requestId, expectedRevision).unwrap
+                    }
                 val readBack =
                     runCatching {
                         selectionJson.decodeFromString<SelectOutboundReadBack>(document)
@@ -281,7 +281,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
     fun closeConnections() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().closeConnections()
+                CommandTarget.useStandaloneClient { it.closeConnections() }
                 withContext(Dispatchers.Main) {
                     dismissCloseConnectionsSnackbar()
                 }
@@ -303,7 +303,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
     fun urlTest(outboundTag: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().urlTest(outboundTag)
+                CommandTarget.useStandaloneClient { it.urlTest(outboundTag) }
             } catch (e: Exception) {
                 sendError(e)
             }
@@ -314,7 +314,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
         updateState { copy(testingGroups = testingGroups + groupTag) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().urlTest(groupTag)
+                CommandTarget.useStandaloneClient { it.urlTest(groupTag) }
             } catch (e: Exception) {
                 sendError(e)
             } finally {

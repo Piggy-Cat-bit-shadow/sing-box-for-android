@@ -124,7 +124,7 @@ class OpenVPNStatusViewModel : BaseViewModel<OpenVPNStatusState, Nothing>() {
             response.username = username
             response.password = password
             response.secret = secret
-            CommandTarget.standaloneClient().submitOpenVPNChallengeResponse(endpointTag, challengeID, response)
+            CommandTarget.useStandaloneClient { it.submitOpenVPNChallengeResponse(endpointTag, challengeID, response) }
             null
         } catch (e: Exception) {
             e.message ?: "submit challenge response failed"

@@ -18,6 +18,7 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 open class CommandClient(
     private val scope: CoroutineScope,
@@ -140,12 +141,12 @@ open class CommandClient(
                 newClient =
                     if (remoteServer != null) {
                         Libbox.newRemoteCommandClient(
-                            ClientHandler(epoch),
+                            ClientHandler(this@CommandClient, epoch),
                             options,
                             CommandTarget.libboxOptions(remoteServer),
                         )
                     } else {
-                        io.nekohasekai.libbox.CommandClient(ClientHandler(epoch), options)
+                        io.nekohasekai.libbox.CommandClient(ClientHandler(this@CommandClient, epoch), options)
                     }
                 newClient.connect()
             } catch (e: Exception) {
@@ -194,15 +195,20 @@ open class CommandClient(
 
     private fun isActiveEpoch(epoch: Int): Boolean = synchronized(access) { epoch == connectionEpoch }
 
-    private inner class ClientHandler(private val epoch: Int) : CommandClientHandler {
-        override fun connected() {
-            if (!isActiveEpoch(epoch)) return
+    private class ClientHandler(client: CommandClient, private val epoch: Int) : CommandClientHandler {
+        private val client = WeakReference(client)
+
+        private inline fun withActiveClient(block: CommandClient.() -> Unit) {
+            val client = client.get() ?: return
+            if (client.isActiveEpoch(epoch)) client.block()
+        }
+
+        override fun connected() = withActiveClient {
             getAllHandlers().forEach { it.onConnected() }
             Log.d("CommandClient", "connected")
         }
 
-        override fun disconnected(message: String?) {
-            if (!isActiveEpoch(epoch)) return
+        override fun disconnected(message: String?) = withActiveClient {
             getAllHandlers().forEach { it.onDisconnected() }
             if (message != null) {
                 handler.onConnectionError(message)
@@ -210,67 +216,61 @@ open class CommandClient(
             Log.d("CommandClient", "disconnected: $message")
         }
 
-        override fun writeGroups(message: OutboundGroupIterator?) {
-            if (message == null || !isActiveEpoch(epoch)) {
-                return
+        override fun writeGroups(message: OutboundGroupIterator?) = withActiveClient {
+            if (message != null) {
+                val groups = mutableListOf<OutboundGroup>()
+                while (message.hasNext()) {
+                    groups.add(message.next())
+                }
+                cachedGroups = groups
+                getAllHandlers().forEach { it.updateGroups(groups) }
             }
-            val groups = mutableListOf<OutboundGroup>()
-            while (message.hasNext()) {
-                groups.add(message.next())
-            }
-            cachedGroups = groups
-            getAllHandlers().forEach { it.updateGroups(groups) }
         }
 
-        override fun writeOutbounds(message: OutboundGroupItemIterator?) {
-            if (message == null || !isActiveEpoch(epoch)) {
-                return
+        override fun writeOutbounds(message: OutboundGroupItemIterator?) = withActiveClient {
+            if (message != null) {
+                val outbounds = mutableListOf<io.nekohasekai.libbox.OutboundGroupItem>()
+                while (message.hasNext()) {
+                    outbounds.add(message.next())
+                }
+                cachedOutbounds = outbounds
+                getAllHandlers().forEach { it.updateOutbounds(outbounds) }
             }
-            val outbounds = mutableListOf<io.nekohasekai.libbox.OutboundGroupItem>()
-            while (message.hasNext()) {
-                outbounds.add(message.next())
-            }
-            cachedOutbounds = outbounds
-            getAllHandlers().forEach { it.updateOutbounds(outbounds) }
         }
 
-        override fun setDefaultLogLevel(level: Int) {
-            if (!isActiveEpoch(epoch)) return
+        override fun setDefaultLogLevel(level: Int) = withActiveClient {
             getAllHandlers().forEach { it.setDefaultLogLevel(level) }
         }
 
-        override fun clearLogs() {
-            if (!isActiveEpoch(epoch)) return
+        override fun clearLogs() = withActiveClient {
             getAllHandlers().forEach { it.clearLogs() }
         }
 
-        override fun writeLogs(messageList: LogIterator?) {
-            if (messageList == null || !isActiveEpoch(epoch)) {
-                return
+        override fun writeLogs(messageList: LogIterator?) = withActiveClient {
+            if (messageList != null) {
+                val logs = messageList.toList()
+                getAllHandlers().forEach { it.appendLogs(logs) }
             }
-            val logs = messageList.toList()
-            getAllHandlers().forEach { it.appendLogs(logs) }
         }
 
-        override fun writeStatus(message: StatusMessage) {
-            if (!isActiveEpoch(epoch)) return
+        override fun writeStatus(message: StatusMessage) = withActiveClient {
             getAllHandlers().forEach { it.updateStatus(message) }
         }
 
-        override fun initializeClashMode(modeList: StringIterator, currentMode: String) {
-            if (!isActiveEpoch(epoch)) return
+        override fun initializeClashMode(modeList: StringIterator, currentMode: String) = withActiveClient {
             val modes = modeList.toList()
             getAllHandlers().forEach { it.initializeClashMode(modes, currentMode) }
         }
 
-        override fun updateClashMode(newMode: String) {
-            if (!isActiveEpoch(epoch)) return
+        override fun updateClashMode(newMode: String) = withActiveClient {
             getAllHandlers().forEach { it.updateClashMode(newMode) }
         }
 
         override fun writeConnectionEvents(events: ConnectionEvents?) {
-            if (events == null || !isActiveEpoch(epoch)) return
-            getAllHandlers().forEach { it.writeConnectionEvents(events) }
+            if (events == null) return
+            withActiveClient {
+                getAllHandlers().forEach { it.writeConnectionEvents(events) }
+            }
         }
     }
 }
