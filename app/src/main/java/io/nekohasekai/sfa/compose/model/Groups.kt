@@ -35,13 +35,47 @@ data class GroupItem(
     val urlTestTime: Long,
     val urlTestDelay: Int,
 ) {
-    constructor(item: OutboundGroupItem) : this(
+    constructor(item: OutboundGroupItem, displayType: String = Libbox.proxyDisplayType(item.type)) : this(
         item.tag,
         item.type,
-        Libbox.proxyDisplayType(item.type),
+        displayType,
         item.urlTestTime,
         item.urlTestDelay,
     )
+}
+
+fun List<OutboundGroup>.mergeGroups(previous: List<Group>): List<Group> {
+    val previousByTag = previous.associateBy { it.tag }
+    val displayTypes = mutableMapOf<String, String>()
+    fun displayType(type: String) = displayTypes.getOrPut(type) { Libbox.proxyDisplayType(type) }
+
+    return map { group ->
+        val existing = previousByTag[group.tag]
+        val items = group.items.toList().mapIndexed { index, item ->
+            val old = existing?.items?.getOrNull(index)
+            if (
+                old != null &&
+                old.tag == item.tag &&
+                old.type == item.type &&
+                old.urlTestTime == item.urlTestTime &&
+                old.urlTestDelay == item.urlTestDelay
+            ) {
+                old
+            } else {
+                GroupItem(item, displayType(item.type))
+            }
+        }
+        val updated = Group(
+            group.tag,
+            group.type,
+            displayType(group.type),
+            group.selectable,
+            group.selected,
+            group.isExpand,
+            items,
+        )
+        if (existing == updated) existing else updated
+    }
 }
 
 internal fun OutboundGroupItemIterator.toList(): List<OutboundGroupItem> {

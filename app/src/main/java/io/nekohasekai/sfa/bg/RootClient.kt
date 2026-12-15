@@ -78,6 +78,9 @@ object RootClient {
         }
     }
 
+    val rootGranted: Boolean
+        get() = Shell.isAppGrantedRoot() == true
+
     suspend fun bindService(): IRootService = connectionMutex.withLock {
         service?.let { return it }
 
@@ -254,4 +257,3 @@ object RootClient {
         RuntimeException(this)
     }
 }
-

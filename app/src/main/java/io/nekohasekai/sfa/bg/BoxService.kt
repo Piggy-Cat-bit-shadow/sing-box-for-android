@@ -39,6 +39,7 @@ import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.hasPermission
+import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.vendor.Vendor
 import org.json.JSONObject
 import java.util.UUID
@@ -188,10 +189,16 @@ private fun recordPlatformFact(event: String, value: Any?) {
         }
 
     private fun startCommandServer() {
+        AppLanguage.applyCoreLocale(service)
         Libbox.promoteOOMDraft()
         Libbox.discardPowerReportDraft()
         val commandServer = CommandServer(this, platformInterface)
-        commandServer.start()
+        try {
+            commandServer.start()
+        } catch (e: Throwable) {
+            commandServer.close()
+            throw e
+        }
         commandServer.setPlatformAutoRedirectPreparer(RootAutoRedirectPreparer)
         this.commandServer = commandServer
         // Created after start() so the sink lives strictly inside the server's lifetime. The call

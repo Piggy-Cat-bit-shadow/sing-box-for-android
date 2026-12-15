@@ -17,7 +17,7 @@ in-app update checker reads that release channel, not an upstream one.
 
 The upstream client documentation still describes the UI this client is built from, and is the
 reference for anything this repository does not override:
-https://sing-box.sagernet.org/installation/clients/sfa/
+https://sing-box.sagernet.org/en/docs/clients/android/
 
 ## License
 

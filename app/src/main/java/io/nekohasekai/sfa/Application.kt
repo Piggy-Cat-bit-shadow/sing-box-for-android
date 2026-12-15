@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -23,11 +24,12 @@ import io.nekohasekai.sfa.bg.requestRootProbe
 import io.nekohasekai.sfa.compose.screen.tools.TaildropFiles
 import io.nekohasekai.sfa.constant.Bugs
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.HookModuleUpdateNotifier
 import io.nekohasekai.sfa.utils.HookStatusClient
 import io.nekohasekai.sfa.utils.PrivilegeSettingsClient
-import io.nekohasekai.sfa.vendor.Vendor
+import io.nekohasekai.sfa.vendor.PackageQueryManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -35,7 +37,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.File
-import java.util.Locale
 import io.nekohasekai.sfa.Application as BoxApplication
 
 class Application : Application() {
@@ -52,12 +53,7 @@ class Application : Application() {
         super.onCreate()
         AppLifecycleObserver.register(this)
 
-//        Seq.setContext(this)
-        runCatching {
-            Libbox.setLocale(Locale.getDefault().toLanguageTag())
-        }.onFailure {
-            Log.d("Application", "set locale: ${it.message}")
-        }
+        AppLanguage.applyCoreLocale(this)
 
         filesDir.mkdirs()
         cacheDir.mkdirs()
@@ -75,6 +71,7 @@ class Application : Application() {
             }
             HookStatusClient.register(this@Application)
             PrivilegeSettingsClient.register(this@Application)
+            PackageQueryManager.registerListeners()
             runCatching {
                 setupLibbox()
             }.onFailure {
@@ -85,16 +82,20 @@ class Application : Application() {
             TaildropFiles.cleanCache()
         }
 
-        if (Vendor.isPerAppProxyAvailable()) {
-            registerReceiver(
-                AppChangeReceiver(),
-                IntentFilter().apply {
-                    addAction(Intent.ACTION_PACKAGE_ADDED)
-                    addAction(Intent.ACTION_PACKAGE_REPLACED)
-                    addDataScheme("package")
-                },
-            )
-        }
+        registerReceiver(
+            AppChangeReceiver(),
+            IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            },
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        AppLanguage.applyCoreLocale(this, newConfig)
     }
 
     private fun installWorkingDir(): File? {

@@ -85,7 +85,6 @@ import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
@@ -115,7 +114,6 @@ import io.nekohasekai.sfa.compose.component.ServiceStatusBar
 import io.nekohasekai.sfa.compose.component.SnackbarHost
 import io.nekohasekai.sfa.compose.component.UpdateAvailableDialog
 import io.nekohasekai.sfa.compose.component.UptimeText
-import io.nekohasekai.sfa.compose.model.Connection
 import io.nekohasekai.sfa.compose.navigation.NavHost
 import io.nekohasekai.sfa.compose.navigation.NewProfileArgs
 import io.nekohasekai.sfa.compose.navigation.ProfileRoutes
@@ -125,6 +123,7 @@ import io.nekohasekai.sfa.compose.screen.configuration.ProfileImportHandler
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionDetailsScreen
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsPage
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsViewModel
+import io.nekohasekai.sfa.compose.screen.connections.rememberConnectionDetails
 import io.nekohasekai.sfa.compose.screen.dashboard.DashboardViewModel
 import io.nekohasekai.sfa.compose.screen.dashboard.GroupsCard
 import io.nekohasekai.sfa.compose.screen.dashboard.groups.GroupsViewModel
@@ -148,6 +147,7 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.ktx.launchCustomTab
 import io.nekohasekai.sfa.update.UpdateState
+import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.utils.ReloadIdentity
 import io.nekohasekai.sfa.utils.ProfileApply
 import io.nekohasekai.sfa.utils.RemoteControlManager
@@ -169,7 +169,6 @@ class MainActivity :
     private var showBackgroundLocationDialog by mutableStateOf(false)
     private var showLocalNetworkPermissionDialog by mutableStateOf(false)
     private var notificationPermissionRequested = false
-    private var localNetworkPermissionRequested = false
     private var showImportProfileDialog by mutableStateOf(false)
     private var pendingImportProfile by mutableStateOf<Triple<String, String, String>?>(null)
     private var showImportLocalProfileDialog by mutableStateOf(false)
@@ -205,9 +204,7 @@ class MainActivity :
         }
 
     private val localNetworkPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            startService()
-        }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     private val prepareLauncher =
         registerForActivityResult(
@@ -223,14 +220,19 @@ class MainActivity :
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ConfigurationCompat.getLocales(resources.configuration)[0]?.let { locale ->
-            runCatching {
-                Libbox.setLocale(locale.toLanguageTag())
-            }.onFailure {
-                Log.d("MainActivity", "set locale: ${it.message}")
+        AppLanguage.applyCoreLocale(this)
+        enableEdgeToEdge()
+
+        if (savedInstanceState == null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
+            !hasPermission(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        ) {
+            if (ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.ACCESS_LOCAL_NETWORK)) {
+                showLocalNetworkPermissionDialog = true
+            } else {
+                localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
             }
         }
-        enableEdgeToEdge()
 
         lifecycleScope.launch {
             Settings.dataStore.initialize()
@@ -292,7 +294,7 @@ class MainActivity :
                 pendingImportProfile = Triple(profile.name, profile.host, profile.url)
                 showImportProfileDialog = true
             } catch (e: Exception) {
-                pendingIntentErrorMessage = e.message ?: "Failed to parse profile link"
+                pendingIntentErrorMessage = e.message ?: getString(R.string.error_parse_profile_link)
             }
             return
         }
@@ -337,18 +339,6 @@ class MainActivity :
                     onServiceAlert(Alert.RequestNotificationPermission, null)
                     return@launch
                 }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
-                !hasPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) &&
-                !localNetworkPermissionRequested
-            ) {
-                localNetworkPermissionRequested = true
-                if (ActivityCompat.shouldShowRequestPermissionRationale(this@MainActivity, Manifest.permission.ACCESS_LOCAL_NETWORK)) {
-                    showLocalNetworkPermissionDialog = true
-                } else {
-                    localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-                }
-                return@launch
             }
             startService0()
         }
@@ -555,10 +545,7 @@ class MainActivity :
             LocalNetworkPermissionDialog(onConfirm = {
                 showLocalNetworkPermissionDialog = false
                 localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-            }, onDismiss = {
-                showLocalNetworkPermissionDialog = false
-                startService()
-            })
+            }, onDismiss = { showLocalNetworkPermissionDialog = false })
         }
 
         // Handle import remote profile dialog
@@ -1393,9 +1380,6 @@ class MainActivity :
                     }
                 },
             )
-            val groupsUiState by groupsViewModel.uiState.collectAsState()
-            val allCollapsed = groupsUiState.expandedGroups.isEmpty()
-
             ModalBottomSheet(
                 onDismissRequest = { showGroupsSheet = false },
                 sheetState = groupsSheetState,
@@ -1412,7 +1396,7 @@ class MainActivity :
                         serviceStatus = currentServiceStatus,
                         commandClient = dashboardViewModel.commandClient,
                         viewModel = groupsViewModel,
-                        listHeaderContent = {
+                        listHeaderContent = { hasGroups, allCollapsed ->
                             Row(
                                 modifier =
                                 Modifier
@@ -1427,7 +1411,7 @@ class MainActivity :
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                if (groupsUiState.groups.isNotEmpty()) {
+                                if (hasGroups) {
                                     IconButton(onClick = { groupsViewModel.toggleAllGroups() }) {
                                         Icon(
                                             imageVector = if (allCollapsed) {
@@ -1456,16 +1440,7 @@ class MainActivity :
         if (showConnectionsSheet && !useNavigationRail) {
             val connectionsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             val connectionsViewModel: ConnectionsViewModel = viewModel()
-            val connectionsUiState by connectionsViewModel.uiState.collectAsState()
             var selectedConnectionId by remember { mutableStateOf<String?>(null) }
-            val selectedConnection = connectionsUiState.allConnections.find { it.id == selectedConnectionId }
-            var cachedConnection by remember { mutableStateOf<Connection?>(null) }
-            if (selectedConnection != null) {
-                cachedConnection = selectedConnection
-            } else if (selectedConnectionId != null && cachedConnection?.isActive == true) {
-                cachedConnection = cachedConnection?.copy(closedAt = System.currentTimeMillis())
-            }
-            val displayConnection = if (selectedConnectionId != null) cachedConnection else null
 
             LaunchedEffect(Unit) {
                 connectionsViewModel.setVisible(true)
@@ -1491,6 +1466,7 @@ class MainActivity :
                         .fillMaxWidth()
                         .fillMaxHeight(),
                 ) {
+                    val displayConnection = selectedConnectionId?.let { rememberConnectionDetails(connectionsViewModel, it) }
                     if (displayConnection != null) {
                         BackHandler {
                             selectedConnectionId = null

@@ -15,10 +15,12 @@ import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -270,6 +272,10 @@ class ConnectionsViewModel :
             allConnections = allConnectionList,
         )
     }
+
+    fun connectionDetails(id: String): Flow<Connection?> = uiState.map { state ->
+        state.allConnections.firstOrNull { it.id == id } ?: state.connections.firstOrNull { it.id == id }
+    }.distinctUntilChanged()
 
     private data class ConnectionLists(
         val connections: List<Connection>,

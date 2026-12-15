@@ -3,6 +3,7 @@
     <!-- App -->
     <string name="app_name" translatable="false">JiejieBox</string>
     <string name="app_version_title">App version</string>
+    <string name="badge_new">New</string>
     <string name="language">Language</string>
     <string name="system_default">System default</string>
 
@@ -25,6 +26,7 @@
     <string name="action_deselect">Deselect</string>
     <string name="action_reload">Reload</string>
     <string name="action_restart">Restart</string>
+    <string name="action_toggle">Toggle</string>
     <string name="expand">Expand</string>
     <string name="collapse">Collapse</string>
     <string name="expand_all">Expand All</string>
@@ -34,7 +36,6 @@
     <string name="update">Update</string>
     <string name="read_more">Read More</string>
     <string name="no_thanks">No, thanks</string>
-    <string name="options">Options</string>
     <string name="more_options">More options</string>
 
     <!-- Common States -->
@@ -64,12 +65,6 @@
     <!-- Status -->
     <string name="status_default">Service not started</string>
     <string name="status_starting">Starting</string>
-    <string name="status_waiting_root">Waiting for Root authorization</string>
-    <string name="root_prepare_no_service">This device does not provide a Root service</string>
-    <string name="root_prepare_denied">Root authorization was denied</string>
-    <string name="root_prepare_timeout">Timed out waiting for Root authorization or the Root service</string>
-    <string name="root_prepare_binder">The Root service disconnected</string>
-    <string name="root_prepare_unknown">Could not confirm Root authorization</string>
     <string name="status_stopping">Stopping</string>
     <string name="status_started">Started</string>
 
@@ -138,31 +133,12 @@
     <string name="no_profiles">No profiles configured</string>
     <string name="add_profile">Add Profile</string>
     <string name="update_profile">Update profile</string>
-    <!-- What the core said about one profile update. "Saved" and "applied" are different facts and
-         the pair below is what keeps them from being reported as the same event. -->
-    <string name="profile_update_applied">Configuration applied (rev %1$s)</string>
-    <string name="profile_update_unchanged">Configuration unchanged</string>
-    <string name="profile_update_applied_stale_expectation">%1$s (the core had already restarted)</string>
-    <string name="profile_update_saved_remote_control">Configuration saved; remote control is active, so the local core was not asked to apply it</string>
-    <string name="profile_update_saved_not_running">Configuration saved; the service is not running</string>
-    <string name="profile_update_saved_restart">Configuration saved; the service restarted into it</string>
-    <string name="profile_update_unconfirmed">The core could not confirm this reload</string>
-    <string name="profile_update_superseded">A newer instance replaced this reload</string>
-    <string name="profile_update_revision_mismatch">The running configuration is rev %1$s, not the rev %2$s just written</string>
-    <string name="profile_update_failed">Applying the configuration failed: %1$s</string>
-    <string name="provider_refresh_summary">Providers: %1$d published, %2$d unchanged, %3$d failed, %4$d skipped</string>
-    <string name="provider_refresh_partial">%1$s; %2$d pending a restart and %3$d unresolved</string>
-    <string name="provider_refresh_none">No remote providers configured</string>
-    <string name="provider_refresh_box_changed">The core instance was replaced during the provider refresh</string>
-    <string name="provider_refresh_cancelled">The provider refresh was cancelled</string>
-    <string name="provider_refresh_unavailable">Provider refresh unavailable: %1$s</string>
-    <string name="provider_refresh_unsupported">This core cannot report provider refreshes: %1$s</string>
     <string name="import_remote_profile">Import remote profile</string>
     <string name="import_remote_profile_message">Are you sure to import remote profile %1$s? You will connect to %2$s to download the configuration.</string>
     <string name="import_from_file_description">Import configuration from a local file</string>
     <string name="scan_qr_code_description">Scan a configuration QR code</string>
     <string name="create_new_profile_description">Create a new profile from scratch</string>
-    <string name="icloud_profile_unsupported">iCloud profile is not support on current platform</string>
+    <string name="icloud_profile_unsupported">iCloud profile is not supported on current platform</string>
     <string name="profile_name">Name</string>
     <string name="profile_type">Type</string>
     <string name="profile_source">Source</string>
@@ -223,10 +199,10 @@
     <string name="service">Service</string>
     <string name="core">Core</string>
     <string name="core_version_title">Core Version</string>
-    <string name="core_revision">Core revision: %1$s</string>
     <string name="core_data_size">Data Size</string>
     <string name="about">About</string>
     <string name="source_code">Source Code</string>
+    
     <string name="working_directory">Working Directory</string>
     <string name="beta_settings">Beta Settings</string>
     <string name="disable_deprecated_warnings">Disable Deprecated Warnings</string>
@@ -323,7 +299,6 @@
     <string name="fdroid_mirror_testing">Testing…</string>
     <string name="fdroid_mirror_latency">%d ms</string>
     <string name="fdroid_mirror_failed">Failed</string>
-    <string name="fdroid_mirror_untested">—</string>
     <string name="fdroid_mirror_add">Add Mirror</string>
     <string name="fdroid_mirror_name_hint">Name</string>
     <string name="fdroid_mirror_url_hint">URL</string>
@@ -386,6 +361,10 @@
     <string name="error_empty_file">Empty file</string>
     <string name="error_decode_profile">Failed to decode profile: %s</string>
     <string name="error_invalid_configuration">Invalid JiejieBox configuration: %s</string>
+    <string name="error_profile_not_found">Profile not found</string>
+    <string name="error_configuration_file_not_found">Configuration file not found</string>
+    <string name="error_invalid_remote_profile_uri">Not a valid JiejieBox remote profile URI</string>
+    <string name="error_parse_profile_link">Failed to parse profile link</string>
     <string name="error_start_command_server">Start command server</string>
     <string name="error_create_service">Create service</string>
     <string name="error_start_service">Start service</string>
@@ -399,11 +378,14 @@
     <string name="failed_save_logs">Failed to save logs: %s</string>
     <string name="failed_share_logs">Failed to share logs: %s</string>
     <string name="failed_read_configuration">Failed to read configuration: %s</string>
+    <string name="failed_export_configuration">Failed to export configuration: %s</string>
+    <string name="failed_update_profile">Failed to update profile: %s</string>
 
     <!-- Success Messages -->
     <string name="success_profile_saved">Profile saved successfully</string>
     <string name="success_logs_saved">Logs saved successfully</string>
     <string name="success_configuration_saved">Configuration saved</string>
+    <string name="success_configuration_exported">Configuration exported successfully</string>
     <string name="copied_to_clipboard">Copied to clipboard</string>
 
     <!-- Toast Messages -->
@@ -421,7 +403,10 @@
 
     <!-- Icon Selection -->
     <string name="icon">Icon</string>
-    <string name="icon_count_format">%d icons</string>
+    <plurals name="icon_count">
+        <item quantity="one">%d icon</item>
+        <item quantity="other">%d icons</item>
+    </plurals>
     <string name="no_icons_found">No icons found</string>
     <string name="no_icons_match">No icons match \"%s\"</string>
     <string name="profile_icon">Profile Icon</string>
@@ -501,6 +486,7 @@
     <string name="tailscale_open_auth_url_qr_code">Show Auth URL QR Code</string>
     <string name="tailscale_this_device">This Device</string>
     <string name="tailscale_logout">Log out</string>
+    <string name="tailscale_reauthenticate">Reauthenticate</string>
     <string name="tailscale_connected">Connected</string>
     <string name="tailscale_not_connected">Not Connected</string>
     <string name="tailscale_addresses">Tailscale Addresses</string>
@@ -612,9 +598,7 @@
     <string name="report_section_reports">Reports</string>
     <string name="report_section_files">Files</string>
     <string name="report_delete_all">Delete All</string>
-    <string name="report_delete">Delete</string>
     <string name="report_share">Share</string>
-    <string name="report_share_with_config">Share With Configuration</string>
     <string name="report_with_config">With Configuration</string>
     <string name="report_with_log">With Log</string>
     <string name="report_share_privacy_warning">Logs and configuration files may contain private content and should not be made public.</string>
@@ -623,7 +607,6 @@
     <string name="report_age_encryption_description">[age](https://github.com/filosottile/age) is a modern and secure asymmetric encryption tool. When enabled, the zip file is encrypted with this project\'s public key so it can be posted publicly, e.g. in GitHub issues.</string>
     <string name="report_metadata">Metadata</string>
     <string name="report_configuration">Configuration</string>
-    <string name="report_origin_local">Local</string>
     <string name="service_not_started">Service not started</string>
     <string name="service_reload_required">Reload service to apply changes</string>
     <string name="service_restart_required">Restart service to apply changes</string>
@@ -672,6 +655,11 @@
     <string name="privilege_settings_view_logs">View logs</string>
     <string name="privilege_settings_export_debug">Export debug info</string>
     <string name="privilege_settings_hook_logs_empty">No logs</string>
+    <string name="hook_log_error_service_unavailable">Connectivity service unavailable. Reboot or activate LSPosed module.</string>
+    <string name="hook_log_error_transaction_failed">Hook transaction rejected. Reboot to load LSPosed module.</string>
+    <string name="hook_log_error_remote">Remote error while reading logs.</string>
+    <string name="hook_log_error_protocol">Log protocol mismatch. Reboot to update LSPosed module.</string>
+    <string name="hook_log_error_unknown">Unknown error.</string>
     <string name="privilege_settings_export_debug_complete">Export complete</string>
     <string name="privilege_settings_export_debug_message">This file contains private information and should not be shared publicly. Size: %s</string>
     <string name="privilege_settings_export_debug_failed">Failed to export debug info: %s</string>
@@ -688,7 +676,6 @@
 
     <!-- Remote Control -->
     <string name="remote_control">Remote Control</string>
-    <string name="remote_servers">Servers</string>
     <string name="remote_no_servers">No servers</string>
     <string name="remote_new_server">New Server</string>
     <string name="remote_edit_server">Edit Server</string>
@@ -706,8 +693,8 @@
     <string name="remote_unavailable">Unavailable</string>
 
     <string name="title_services">Services</string>
-    <string name="title_usbip">USB/IP</string>
-    <string name="usbip_with_tag">USB/IP: %1$s</string>
+    <string name="title_usbip" translatable="false">USB/IP</string>
+    <string name="usbip_with_tag" translatable="false">USB/IP: %1$s</string>
     <string name="usbip_no_server">No usbip-server found</string>
     <string name="usbip_no_devices">Pick a USB device to share it through this usbip-server.</string>
     <string name="usbip_no_usb_devices">No USB devices connected</string>
@@ -768,7 +755,37 @@
     <string name="endpoint_browser_navigation_failed">Browser navigation failed: %1$s</string>
     <string name="endpoint_browser_too_many_windows">The authentication page opened too many browser windows.</string>
     <string name="endpoint_browser_profile_unavailable">Browser authentication is unavailable on this device.</string>
-    <!-- A finished url-test that produced no delay. Distinct from "never tested", which shows
-         nothing at all; the terminal-pair semantics are pinned in UrlTestResultTest. -->
+
+    <string name="options">Options</string>
+    <string name="status_waiting_root">Waiting for Root authorization</string>
+    <string name="root_prepare_no_service">This device does not provide a Root service</string>
+    <string name="root_prepare_denied">Root authorization was denied</string>
+    <string name="root_prepare_timeout">Timed out waiting for Root authorization or the Root service</string>
+    <string name="root_prepare_binder">The Root service disconnected</string>
+    <string name="root_prepare_unknown">Could not confirm Root authorization</string>
+    <string name="profile_update_applied">Configuration applied (rev %1$s)</string>
+    <string name="profile_update_unchanged">Configuration unchanged</string>
+    <string name="profile_update_applied_stale_expectation">%1$s (the core had already restarted)</string>
+    <string name="profile_update_saved_remote_control">Configuration saved; remote control is active, so the local core was not asked to apply it</string>
+    <string name="profile_update_saved_not_running">Configuration saved; the service is not running</string>
+    <string name="profile_update_saved_restart">Configuration saved; the service restarted into it</string>
+    <string name="profile_update_unconfirmed">The core could not confirm this reload</string>
+    <string name="profile_update_superseded">A newer instance replaced this reload</string>
+    <string name="profile_update_revision_mismatch">The running configuration is rev %1$s, not the rev %2$s just written</string>
+    <string name="profile_update_failed">Applying the configuration failed: %1$s</string>
+    <string name="provider_refresh_summary">Providers: %1$d published, %2$d unchanged, %3$d failed, %4$d skipped</string>
+    <string name="provider_refresh_partial">%1$s; %2$d pending a restart and %3$d unresolved</string>
+    <string name="provider_refresh_none">No remote providers configured</string>
+    <string name="provider_refresh_box_changed">The core instance was replaced during the provider refresh</string>
+    <string name="provider_refresh_cancelled">The provider refresh was cancelled</string>
+    <string name="provider_refresh_unavailable">Provider refresh unavailable: %1$s</string>
+    <string name="provider_refresh_unsupported">This core cannot report provider refreshes: %1$s</string>
+    <string name="core_revision">Core revision: %1$s</string>
+    <string name="fdroid_mirror_untested">—</string>
+    <string name="icon_count_format">%d icons</string>
+    <string name="report_delete">Delete</string>
+    <string name="report_share_with_config">Share With Configuration</string>
+    <string name="report_origin_local">Local</string>
+    <string name="remote_servers">Servers</string>
     <string name="url_test_timeout">timeout</string>
 </resources>
