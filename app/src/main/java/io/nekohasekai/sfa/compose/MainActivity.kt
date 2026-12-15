@@ -94,7 +94,7 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dev.jeziellago.compose.markdowntext.MarkdownText
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.parseRemoteProfileImportLink
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.R
@@ -290,7 +290,7 @@ class MainActivity :
         }
         if (uri.scheme == "sing-box" && uri.host == "import-remote-profile") {
             try {
-                val profile = Libbox.parseRemoteProfileImportLink(uri.toString())
+                val profile = parseRemoteProfileImportLink(uri.toString())
                 pendingImportProfile = Triple(profile.name, profile.host, profile.url)
                 showImportProfileDialog = true
             } catch (e: Exception) {

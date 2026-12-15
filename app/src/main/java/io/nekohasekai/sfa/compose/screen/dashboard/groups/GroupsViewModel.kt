@@ -7,7 +7,6 @@ import io.nekohasekai.sfa.compose.base.ScreenEvent
 import io.nekohasekai.sfa.compose.model.Group
 import io.nekohasekai.sfa.compose.model.mergeGroups
 import io.nekohasekai.sfa.constant.Status
-import io.nekohasekai.sfa.ktx.unwrap
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
@@ -222,7 +221,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
             try {
                 val document =
                     CommandTarget.useStandaloneClient {
-                        it.selectOutboundWithRequest(groupTag, itemTag, requestId, expectedRevision).unwrap
+                        it.selectOutboundWithRequest(groupTag, itemTag, requestId, expectedRevision)
                     }
                 val readBack =
                     runCatching {

@@ -14,7 +14,7 @@ import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.ConfigurationCompat
 import androidx.core.os.LocaleListCompat
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.setLocale
 import org.xmlpull.v1.XmlPullParser
 import java.util.Locale
 import android.icu.text.Collator as IcuCollator
@@ -119,7 +119,7 @@ object AppLanguage {
     fun applyCoreLocale(context: Context, configuration: Configuration? = null) {
         val tags = coreLocaleTags(context, configuration)
         runCatching {
-            Libbox.setLocale(tags)
+            setLocale(tags)
         }.onFailure {
             Log.d(TAG, "set locale $tags: ${it.message}")
         }

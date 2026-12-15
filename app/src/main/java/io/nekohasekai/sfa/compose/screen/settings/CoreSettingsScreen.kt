@@ -55,8 +55,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import io.nekohasekai.libbox.Libbox
-import io.nekohasekai.sfa.BuildConfig
+import io.nekohasekai.libbox.formatBytes
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.CoreInfo
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
@@ -100,7 +99,7 @@ fun CoreSettingsScreen(navController: NavController) {
                     .filter { it.isFile }
                     .map { it.length() }
                     .sum()
-            val formattedSize = Libbox.formatBytes(size)
+            val formattedSize = formatBytes(size)
             dataSize = formattedSize
         }
     }
@@ -147,7 +146,7 @@ fun CoreSettingsScreen(navController: NavController) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
-                                // The revision the packaged AAR was built from. `Libbox.version()` above
+                                // The revision the packaged AAR was built from. `CoreInfo.version` above
                                 // is what the kernel stamped into the binary; this is the commit the
                                 // client recorded next to it, so a bug report can name both without a
                                 // rebuild. "unknown" is a local build without libbox.provenance.
@@ -385,7 +384,7 @@ fun CoreSettingsScreen(navController: NavController) {
                                     .filter { it.isFile }
                                     .map { it.length() }
                                     .sum()
-                            val formattedSize = Libbox.formatBytes(newSize)
+                            val formattedSize = formatBytes(newSize)
                             dataSize = formattedSize
                         }
                     },

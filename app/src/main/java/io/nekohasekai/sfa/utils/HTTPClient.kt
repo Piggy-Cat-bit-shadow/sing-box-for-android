@@ -1,8 +1,8 @@
 package io.nekohasekai.sfa.utils
 
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.newHTTPClient
+import io.nekohasekai.libbox.version
 import io.nekohasekai.sfa.Application
-import io.nekohasekai.sfa.ktx.unwrap
 import java.io.Closeable
 
 class HTTPClient : Closeable {
@@ -10,7 +10,7 @@ class HTTPClient : Closeable {
         /** The User-Agent subscription body requests send on first import and every refresh. */
         const val SUBSCRIPTION_USER_AGENT = "sing-box/1.15.0"
 
-        private val coreVersion by lazy { Libbox.version() }
+        private val coreVersion by lazy { version() }
 
         val userAgent: String
             get() {
@@ -23,21 +23,19 @@ class HTTPClient : Closeable {
             }
     }
 
-    private val client = Libbox.newHTTPClient()
+    private val client = checkNotNull(newHTTPClient())
 
     init {
         client.modernTLS()
     }
 
-    fun getString(url: String, userAgent: String = HTTPClient.userAgent): String {
-        val request = client.newRequest()
+    fun getString(url: String, userAgent: String = HTTPClient.userAgent): String = checkNotNull(client.newRequest()).use { request ->
         request.setUserAgent(userAgent)
         request.setURL(url)
-        val response = request.execute()
-        return response.content.unwrap
+        checkNotNull(request.execute()).use { it.getContent() }
     }
 
     override fun close() {
-        client.close()
+        client.use { it.goClose() }
     }
 }

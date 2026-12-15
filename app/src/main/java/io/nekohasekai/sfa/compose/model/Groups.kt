@@ -1,10 +1,9 @@
 package io.nekohasekai.sfa.compose.model
 
 import androidx.compose.runtime.Immutable
-import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.libbox.OutboundGroupItem
-import io.nekohasekai.libbox.OutboundGroupItemIterator
+import io.nekohasekai.libbox.proxyDisplayType
 
 @Immutable
 data class Group(
@@ -19,11 +18,11 @@ data class Group(
     constructor(item: OutboundGroup) : this(
         item.tag,
         item.type,
-        Libbox.proxyDisplayType(item.type),
+        proxyDisplayType(item.type),
         item.selectable,
         item.selected,
         item.isExpand,
-        item.items.toList().map { GroupItem(it) },
+        item.items.map { GroupItem(it) },
     )
 }
 
@@ -35,7 +34,7 @@ data class GroupItem(
     val urlTestTime: Long,
     val urlTestDelay: Int,
 ) {
-    constructor(item: OutboundGroupItem, displayType: String = Libbox.proxyDisplayType(item.type)) : this(
+    constructor(item: OutboundGroupItem, displayType: String = proxyDisplayType(item.type)) : this(
         item.tag,
         item.type,
         displayType,
@@ -47,11 +46,11 @@ data class GroupItem(
 fun List<OutboundGroup>.mergeGroups(previous: List<Group>): List<Group> {
     val previousByTag = previous.associateBy { it.tag }
     val displayTypes = mutableMapOf<String, String>()
-    fun displayType(type: String) = displayTypes.getOrPut(type) { Libbox.proxyDisplayType(type) }
+    fun displayType(type: String) = displayTypes.getOrPut(type) { proxyDisplayType(type) }
 
     return map { group ->
         val existing = previousByTag[group.tag]
-        val items = group.items.toList().mapIndexed { index, item ->
+        val items = group.items.mapIndexed { index, item ->
             val old = existing?.items?.getOrNull(index)
             if (
                 old != null &&
@@ -76,12 +75,4 @@ fun List<OutboundGroup>.mergeGroups(previous: List<Group>): List<Group> {
         )
         if (existing == updated) existing else updated
     }
-}
-
-internal fun OutboundGroupItemIterator.toList(): List<OutboundGroupItem> {
-    val list = mutableListOf<OutboundGroupItem>()
-    while (hasNext()) {
-        list.add(next())
-    }
-    return list
 }

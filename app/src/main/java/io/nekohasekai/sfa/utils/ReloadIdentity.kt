@@ -1,7 +1,6 @@
 package io.nekohasekai.sfa.utils
 
 import android.util.Log
-import io.nekohasekai.sfa.ktx.unwrap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -51,9 +50,9 @@ object ReloadIdentity {
     fun reload(): ServiceReloadReadBack {
         val requestId = "android-" + System.currentTimeMillis() + "-" + counter.incrementAndGet()
         val document =
-            CommandTarget.standaloneClient()
-                .serviceReloadWithRequest(requestId, lastInstanceId)
-                .unwrap
+            CommandTarget.useStandaloneClient {
+                it.serviceReloadWithRequest(requestId, lastInstanceId)
+            }
         val readBack =
             runCatching {
                 json.decodeFromString<ServiceReloadReadBack>(document)

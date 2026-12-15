@@ -8,7 +8,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
@@ -74,7 +74,7 @@ class UpdateProfileWork {
                 }
                 try {
                     val content = HTTPClient().use { it.getString(profile.typed.remoteURL, HTTPClient.SUBSCRIPTION_USER_AGENT) }
-                    Libbox.checkConfig(content)
+                    checkConfig(content)
                     val file = File(profile.typed.path)
                     if (profile.id == selectedProfile) {
                         selectedProfileFile = file

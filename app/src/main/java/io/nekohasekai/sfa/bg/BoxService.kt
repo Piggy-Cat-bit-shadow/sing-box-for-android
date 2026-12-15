@@ -19,15 +19,17 @@ import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.MutableLiveData
-import go.Seq
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
-import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformEvents
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.discardPowerReportDraft
+import io.nekohasekai.libbox.newCommandServer
+import io.nekohasekai.libbox.newPlatformEvents
+import io.nekohasekai.libbox.promoteOOMDraft
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.BuildConfig
@@ -190,13 +192,13 @@ private fun recordPlatformFact(event: String, value: Any?) {
 
     private fun startCommandServer() {
         AppLanguage.applyCoreLocale(service)
-        Libbox.promoteOOMDraft()
-        Libbox.discardPowerReportDraft()
-        val commandServer = CommandServer(this, platformInterface)
+        promoteOOMDraft()
+        discardPowerReportDraft()
+        val commandServer = checkNotNull(newCommandServer(this, platformInterface))
         try {
             commandServer.start()
         } catch (e: Throwable) {
-            commandServer.close()
+            commandServer.use { it.goClose() }
             throw e
         }
         commandServer.setPlatformAutoRedirectPreparer(RootAutoRedirectPreparer)
@@ -204,7 +206,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
         // Created after start() so the sink lives strictly inside the server's lifetime. The call
         // itself binds the server's StartedService, which NewCommandServer already created; what it
         // must not do is exist for a server whose start() threw.
-        platformEvents = PlatformEvents(commandServer)
+        platformEvents = checkNotNull(newPlatformEvents(commandServer))
         // The kernel owns the last-good transaction (persist active/last-good, repair an interrupted
         // candidate at startup); it only runs when the host names a directory. Recovery-to-last-good
         // stays OFF on purpose: with it on, a failed start silently runs the PREVIOUS document while
@@ -326,19 +328,27 @@ private fun recordPlatformFact(event: String, value: Any?) {
                 }
             }
 
-            val overrides = OverrideOptions().apply {
-                autoRedirect = Settings.autoRedirect
-                if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
-                    val appList = Settings.getEffectivePerAppProxyList()
-                    if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
-                        includePackage =
-                            PlatformInterfaceWrapper.StringArray((appList + Application.application.packageName).iterator())
-                    } else {
-                        excludePackage =
-                            PlatformInterfaceWrapper.StringArray((appList - Application.application.packageName).iterator())
-                    }
+            val includePackage: List<String>
+            val excludePackage: List<String>
+            if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
+                val appList = Settings.getEffectivePerAppProxyList()
+                if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
+                    includePackage = (appList + Application.application.packageName).toList()
+                    excludePackage = emptyList()
+                } else {
+                    includePackage = emptyList()
+                    excludePackage = (appList - Application.application.packageName).toList()
                 }
+            } else {
+                includePackage = emptyList()
+                excludePackage = emptyList()
             }
+            val overrides = OverrideOptions(
+                autoRedirect = Settings.autoRedirect,
+                includePackage = includePackage,
+                excludePackage = excludePackage,
+                loopbackAddress = emptyList(),
+            )
             val requestId = UUID.randomUUID().toString()
             activeApplyRequestId = requestId
             if (!startGeneration.isCurrent(startGenerationAtEntry)) {
@@ -351,7 +361,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
             }
             val outcome = try {
                 JSONObject(
-                    commandServer.applyServiceChangeReportWithRequest(requestId, content, overrides).value,
+                    commandServer.applyServiceChangeReportWithRequest(requestId, content, overrides),
                 )
             } catch (e: Exception) {
                 if (!startGeneration.isCurrent(startGenerationAtEntry)) {
@@ -449,17 +459,27 @@ private fun recordPlatformFact(event: String, value: Any?) {
                 notification.show(lastProfileName, R.string.status_waiting_root)
             }
         }
-        val overrides = OverrideOptions().apply {
-            autoRedirect = Settings.autoRedirect
-            if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
-                val appList = Settings.getEffectivePerAppProxyList()
-                if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
-                    includePackage = PlatformInterfaceWrapper.StringArray((appList + Application.application.packageName).iterator())
-                } else {
-                    excludePackage = PlatformInterfaceWrapper.StringArray((appList - Application.application.packageName).iterator())
-                }
+        val includePackage: List<String>
+        val excludePackage: List<String>
+        if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
+            val appList = Settings.getEffectivePerAppProxyList()
+            if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
+                includePackage = (appList + Application.application.packageName).toList()
+                excludePackage = emptyList()
+            } else {
+                includePackage = emptyList()
+                excludePackage = (appList - Application.application.packageName).toList()
             }
+        } else {
+            includePackage = emptyList()
+            excludePackage = emptyList()
         }
+        val overrides = OverrideOptions(
+            autoRedirect = Settings.autoRedirect,
+            includePackage = includePackage,
+            excludePackage = excludePackage,
+            loopbackAddress = emptyList(),
+        )
         val requestId = UUID.randomUUID().toString()
         activeApplyRequestId = requestId
         val outcome = try {
@@ -468,7 +488,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
                     requestId,
                     content,
                     overrides,
-                ).value,
+                ),
             )
         } catch (e: Exception) {
             stopAndAlert(Alert.CreateService, rootPreparationErrorText(e.message))
@@ -513,13 +533,10 @@ private fun recordPlatformFact(event: String, value: Any?) {
         }
     }
 
-    override fun getSystemProxyStatus(): SystemProxyStatus? {
-        val status = SystemProxyStatus()
-        if (service is VPNService) {
-            status.available = service.systemProxyAvailable
-            status.enabled = service.systemProxyEnabled
-        }
-        return status
+    override fun getSystemProxyStatus(): SystemProxyStatus = if (service is VPNService) {
+        SystemProxyStatus(service.systemProxyAvailable, service.systemProxyEnabled)
+    } else {
+        SystemProxyStatus(available = false, enabled = false)
     }
 
     override fun setSystemProxyEnabled(isEnabled: Boolean) {
@@ -554,11 +571,8 @@ private fun recordPlatformFact(event: String, value: Any?) {
             }
             DefaultNetworkMonitor.stop()
             closeService()
-            commandServer.apply {
-                close()
-//                Seq.destroyRef(refnum)
-            }
-            Libbox.discardPowerReportDraft()
+            commandServer.use { it.goClose() }
+            discardPowerReportDraft()
             PowerReportManager.refresh()
             Settings.startedByUser = false
             Settings.dataStore.flush()
@@ -574,7 +588,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
         // no-op and waits for a target call already in flight, so no late trim can reach a service
         // that is being closed. Every teardown path goes through here.
         if (::platformEvents.isInitialized) {
-            platformEvents.close()
+            platformEvents.goClose()
         }
         runCatching {
             commandServer.closeService()
@@ -594,7 +608,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
         DefaultNetworkMonitor.stop()
         if (::commandServer.isInitialized) {
             closeService()
-            commandServer.close()
+            commandServer.use { it.goClose() }
         }
         withContext(Dispatchers.Main) {
             if (receiverRegistered) {
@@ -651,7 +665,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
         // Also covers a service destroyed without a stop/reload path (process teardown, crash
         // handler). Close before the scope is cancelled so an in-flight fact can settle.
         if (::platformEvents.isInitialized) {
-            platformEvents.close()
+            platformEvents.goClose()
         }
         idleModeScope.cancel()
         binder.close()
@@ -721,4 +735,3 @@ private fun recordPlatformFact(event: String, value: Any?) {
 
     override fun connectSSHAgent(): Int = -1
 }
-

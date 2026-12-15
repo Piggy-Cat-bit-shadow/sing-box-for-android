@@ -4,7 +4,8 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.checkConfig
+import io.nekohasekai.libbox.decodeProfileContent
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
@@ -245,7 +246,7 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
                 ProfileSource.CreateNew -> "{}"
                 ProfileSource.Import -> {
                     if (state.qrsData != null) {
-                        val content = Libbox.decodeProfileContent(state.qrsData)
+                        val content = decodeProfileContent(state.qrsData)
                         content.config
                     } else {
                         state.importUri?.let { uri ->
@@ -269,7 +270,7 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
             }
 
         // Validate config
-        Libbox.checkConfig(configContent)
+        checkConfig(configContent)
         AtomicConfigFile.write(configFile, configContent)
 
         // Create profile in database and select it
@@ -301,7 +302,7 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
 
         // Fetch initial config - this MUST succeed for remote profiles
         val content = HTTPClient().use { it.getString(state.remoteUrl, HTTPClient.SUBSCRIPTION_USER_AGENT) }
-        Libbox.checkConfig(content)
+        checkConfig(content)
         val configContent = content
 
         AtomicConfigFile.write(configFile, configContent)

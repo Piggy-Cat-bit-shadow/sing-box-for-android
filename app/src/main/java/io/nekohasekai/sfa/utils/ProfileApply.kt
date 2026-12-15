@@ -3,7 +3,6 @@ package io.nekohasekai.sfa.utils
 import android.content.Context
 import android.util.Log
 import io.nekohasekai.sfa.R
-import io.nekohasekai.sfa.ktx.unwrap
 import java.security.MessageDigest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -238,9 +237,9 @@ object ProfileApply {
     fun refreshProviders(refreshTimeoutMs: Long = DEFAULT_REFRESH_TIMEOUT_MS): ProviderVerdict {
         val raw =
             try {
-                CommandTarget.standaloneClient()
-                    .refreshRemoteProviders("", refreshTimeoutMs)
-                    .unwrap
+                CommandTarget.useStandaloneClient {
+                    it.refreshRemoteProviders("", refreshTimeoutMs)
+                }
             } catch (e: Exception) {
                 val message = e.message ?: e.toString()
                 Log.w(TAG, "refreshRemoteProviders failed: $message")

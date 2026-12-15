@@ -1,6 +1,8 @@
 package io.nekohasekai.sfa.bg
 
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.coreABI as libboxCoreABI
+import io.nekohasekai.libbox.coreCommit as libboxCoreCommit
+import io.nekohasekai.libbox.version as libboxVersion
 
 /**
  * The identity of the core that is actually loaded in this process.
@@ -12,16 +14,16 @@ import io.nekohasekai.libbox.Libbox
  */
 object CoreInfo {
     val version: String
-        get() = runCatching { Libbox.version() }.getOrDefault("unknown")
+        get() = runCatching { libboxVersion() }.getOrDefault("unknown")
 
     val commit: String
-        get() = runCatching { Libbox.coreCommit().value }.getOrNull().orEmpty()
+        get() = runCatching { libboxCoreCommit() }.getOrNull().orEmpty()
 
     val commitShort: String
         get() = commit.take(12)
 
     val abi: String
-        get() = runCatching { Libbox.coreABI().value }.getOrNull().orEmpty()
+        get() = runCatching { libboxCoreABI() }.getOrNull().orEmpty()
 
     val abiDisplay: String
         get() = when (abi) {

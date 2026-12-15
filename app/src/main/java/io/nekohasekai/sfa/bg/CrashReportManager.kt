@@ -1,6 +1,6 @@
 package io.nekohasekai.sfa.bg
 
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.goVersion
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import io.nekohasekai.libbox.createZipArchive as libboxCreateZipArchive
 
 data class CrashReport(
     val id: String,
@@ -85,7 +86,7 @@ object CrashReportManager {
                 put("appMarketingVersion", BuildConfig.VERSION_NAME)
                 runCatching {
                     put("coreVersion", CoreInfo.version)
-                    put("goVersion", Libbox.goVersion())
+                    put("goVersion", goVersion())
                 }
                 // The identity of the native core that is actually loaded. It comes from Libbox,
                 // not from a single Gradle BuildConfig: ARM64 and x86_64 are different builds.
@@ -220,7 +221,7 @@ object CrashReportManager {
             File(strippedDir, GO_LOG_FILE_NAME).delete()
             File(strippedDir, JVM_LOG_FILE_NAME).delete()
         }
-        Libbox.createZipArchive(strippedDir.path, zipFile.path, useAgeEncryption)
+        libboxCreateZipArchive(strippedDir.path, zipFile.path, useAgeEncryption)
         zipFile
     }
 

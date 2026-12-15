@@ -2,7 +2,7 @@ package io.nekohasekai.sfa.bg
 
 import android.net.Network
 import android.os.Build
-import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.InterfaceUpdateListenerRef
 import io.nekohasekai.sfa.Application
 import java.net.NetworkInterface
 
@@ -26,7 +26,9 @@ import java.net.NetworkInterface
 object DefaultNetworkMonitor {
 
     var defaultNetwork: Network? = null
-    private val listeners = InterfaceListenerRegistry<InterfaceUpdateListener>()
+    private val listeners = InterfaceListenerRegistry<InterfaceUpdateListenerRef>()
+    private val leaseLock = Any()
+    private val leases = mutableListOf<CloseableLease<InterfaceUpdateListenerRef>>()
     private val resolutionEpoch = InterfaceResolutionEpoch()
 
     /** How many 100 ms pauses a resolution may wait for an interface that is still coming up. */
@@ -62,7 +64,12 @@ object DefaultNetworkMonitor {
      * The epoch is opened here too: the registration itself changes who may publish next, so an
      * in-flight resolution from before this call must not be the one that answers the new listener.
      */
-    fun startListener(listener: InterfaceUpdateListener) {
+    fun startListener(listener: InterfaceUpdateListenerRef) {
+        synchronized(leaseLock) {
+            if (leases.none { it.value === listener }) {
+                leases.add(CloseableLease(listener))
+            }
+        }
         listeners.add(listener)
         checkDefaultInterfaceUpdate(defaultNetwork)
     }
@@ -74,9 +81,17 @@ object DefaultNetworkMonitor {
      * for the departing listener must stop being a winner, or it would publish to a listener that is
      * gone. No event is sent to the remaining listeners because nothing about the network changed.
      */
-    fun stopListener(listener: InterfaceUpdateListener) {
+    fun stopListener(listener: InterfaceUpdateListenerRef) {
+        val lease = synchronized(leaseLock) {
+            leases.firstOrNull { it.value === listener }?.also { leases.remove(it) }
+        }
         listeners.remove(listener)
         resolutionEpoch.beginAttempt()
+        if (lease != null) {
+            lease.close()
+        } else {
+            runCatching { listener.close() }
+        }
     }
 
     private fun checkDefaultInterfaceUpdate(newNetwork: Network?) {
@@ -118,8 +133,11 @@ object DefaultNetworkMonitor {
     }
 
     private fun publish(interfaceName: String, interfaceIndex: Int) {
-        for (listener in listeners.snapshot()) {
-            listener.updateDefaultInterface(interfaceName, interfaceIndex, false, false)
+        val snapshot = synchronized(leaseLock) { leases.toList() }
+        for (lease in snapshot) {
+            lease.use { listener ->
+                listener.updateDefaultInterface(interfaceName, interfaceIndex, false, false)
+            }
         }
     }
 }

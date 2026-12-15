@@ -388,6 +388,10 @@ fun ConnectionsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
+    LaunchedEffect(viewModel) {
+        viewModel.collectConnections()
+    }
+
     DisposableEffect(viewModel) {
         viewModel.setVisible(true)
         onDispose {

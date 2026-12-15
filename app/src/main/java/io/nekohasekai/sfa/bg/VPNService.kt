@@ -2,18 +2,20 @@ package io.nekohasekai.sfa.bg
 
 import android.content.Intent
 import android.content.pm.PackageManager.NameNotFoundException
+import android.net.IpPrefix
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import io.nekohasekai.libbox.Libbox
+import androidx.annotation.RequiresApi
+import io.nekohasekai.libbox.DNSModeDisabled
 import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.database.Settings
-import io.nekohasekai.sfa.ktx.toIpPrefix
-import io.nekohasekai.sfa.ktx.toList
+import java.net.InetAddress
 
 class VPNService :
     VpnService(),
@@ -47,15 +49,11 @@ class VPNService :
     }
 
     override fun onRevoke() {
-        // `VpnService.onRevoke()` is delivered on the main thread. This used to be wrapped in
-        // `runBlocking { withContext(Dispatchers.Main) { ... } }`, which blocks the main looper and
-        // then asks that same looper to run the work it is waiting for: a self-deadlock (ANR) as
-        // soon as the dispatch is needed. The mature client hit this and removed the hop; this
-        // client inherited the pre-fix shape.
-        //
-        // No hop and no blocking is required: the service's onRevoke only moves it to Stopping and
-        // hands the actual teardown to its own IO coroutine, so it returns immediately on whatever
-        // thread called it.
+        // `VpnService.onRevoke()` is delivered on the main thread. Wrapping this in
+        // `runBlocking { withContext(Dispatchers.Main) { ... } }` blocks the main looper and then
+        // asks that same looper to run the work it is waiting for: a self-deadlock (ANR).
+        // The service's onRevoke only moves it to Stopping and hands the teardown to its own IO
+        // coroutine, so it returns immediately on whichever thread called it.
         service.onRevoke()
     }
 
@@ -83,107 +81,86 @@ class VPNService :
         }
 
         val inet4Address = options.inet4Address
-        while (inet4Address.hasNext()) {
-            val address = inet4Address.next()
-            builder.addAddress(address.address().value, address.prefix())
+        for (address in inet4Address) {
+            builder.addAddress(address.address, address.prefix)
         }
 
         val inet6Address = options.inet6Address
-        while (inet6Address.hasNext()) {
-            val address = inet6Address.next()
-            builder.addAddress(address.address().value, address.prefix())
+        for (address in inet6Address) {
+            builder.addAddress(address.address, address.prefix)
         }
 
         if (options.autoRoute) {
-            if (options.dnsMode.value != Libbox.DNSModeDisabled) {
-                val dnsServerAddress = options.dnsServerAddress
-                while (dnsServerAddress.hasNext()) {
-                    builder.addDnsServer(dnsServerAddress.next())
+            if (options.dnsMode != DNSModeDisabled) {
+                for (dnsServer in options.dnsServerAddress) {
+                    builder.addDnsServer(dnsServer)
                 }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val inet4RouteAddress = options.inet4RouteAddress
-                if (inet4RouteAddress.hasNext()) {
-                    while (inet4RouteAddress.hasNext()) {
-                        builder.addRoute(inet4RouteAddress.next().toIpPrefix())
+                if (inet4RouteAddress.isNotEmpty()) {
+                    for (address in inet4RouteAddress) {
+                        builder.addRoute(address.toIpPrefix())
                     }
-                } else if (options.inet4Address.hasNext()) {
+                } else if (inet4Address.isNotEmpty()) {
                     builder.addRoute("0.0.0.0", 0)
                 }
 
                 val inet6RouteAddress = options.inet6RouteAddress
-                if (inet6RouteAddress.hasNext()) {
-                    while (inet6RouteAddress.hasNext()) {
-                        builder.addRoute(inet6RouteAddress.next().toIpPrefix())
+                if (inet6RouteAddress.isNotEmpty()) {
+                    for (address in inet6RouteAddress) {
+                        builder.addRoute(address.toIpPrefix())
                     }
-                } else if (options.inet6Address.hasNext()) {
+                } else if (inet6Address.isNotEmpty()) {
                     builder.addRoute("::", 0)
                 }
 
-                val inet4RouteExcludeAddress = options.inet4RouteExcludeAddress
-                while (inet4RouteExcludeAddress.hasNext()) {
-                    builder.excludeRoute(inet4RouteExcludeAddress.next().toIpPrefix())
+                for (address in options.inet4RouteExcludeAddress) {
+                    builder.excludeRoute(address.toIpPrefix())
                 }
 
-                val inet6RouteExcludeAddress = options.inet6RouteExcludeAddress
-                while (inet6RouteExcludeAddress.hasNext()) {
-                    builder.excludeRoute(inet6RouteExcludeAddress.next().toIpPrefix())
+                for (address in options.inet6RouteExcludeAddress) {
+                    builder.excludeRoute(address.toIpPrefix())
                 }
             } else {
-                val inet4RouteAddress = options.inet4RouteRange
-                if (inet4RouteAddress.hasNext()) {
-                    while (inet4RouteAddress.hasNext()) {
-                        val address = inet4RouteAddress.next()
-                        builder.addRoute(address.address().value, address.prefix())
-                    }
+                for (address in options.inet4RouteRange) {
+                    builder.addRoute(address.address, address.prefix)
                 }
 
-                val inet6RouteAddress = options.inet6RouteRange
-                if (inet6RouteAddress.hasNext()) {
-                    while (inet6RouteAddress.hasNext()) {
-                        val address = inet6RouteAddress.next()
-                        builder.addRoute(address.address().value, address.prefix())
-                    }
+                for (address in options.inet6RouteRange) {
+                    builder.addRoute(address.address, address.prefix)
                 }
             }
 
-            val includePackage = options.includePackage
-            if (includePackage.hasNext()) {
-                while (includePackage.hasNext()) {
-                    try {
-                        val nextPackage = includePackage.next()
-                        builder.addAllowedApplication(nextPackage)
-                        Log.d("VPNService", "addAllowedApplication: $nextPackage")
-                    } catch (e: NameNotFoundException) {
-                        Log.e("VPNService", "addAllowedApplication failed", e)
-                    }
+            for (nextPackage in options.includePackage) {
+                try {
+                    builder.addAllowedApplication(nextPackage)
+                    Log.d("VPNService", "addAllowedApplication: $nextPackage")
+                } catch (e: NameNotFoundException) {
+                    Log.e("VPNService", "addAllowedApplication failed", e)
                 }
             }
 
-            val excludePackage = options.excludePackage
-            if (excludePackage.hasNext()) {
-                while (excludePackage.hasNext()) {
-                    try {
-                        val nextPackage = excludePackage.next()
-                        builder.addDisallowedApplication(nextPackage)
-                        Log.d("VPNService", "addDisallowedApplication: $nextPackage")
-                    } catch (e: NameNotFoundException) {
-                        Log.e("VPNService", "addDisallowedApplication failed", e)
-                    }
+            for (nextPackage in options.excludePackage) {
+                try {
+                    builder.addDisallowedApplication(nextPackage)
+                    Log.d("VPNService", "addDisallowedApplication: $nextPackage")
+                } catch (e: NameNotFoundException) {
+                    Log.e("VPNService", "addDisallowedApplication failed", e)
                 }
             }
         }
 
-        if (options.isHTTPProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (options.httpProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             systemProxyAvailable = true
             systemProxyEnabled = Settings.systemProxyEnabled
             if (systemProxyEnabled) {
                 builder.setHttpProxy(
                     ProxyInfo.buildDirectProxy(
-                        options.httpProxyServer.value,
+                        options.httpProxyServer,
                         options.httpProxyServerPort,
-                        options.httpProxyBypassDomain.toList(),
+                        options.httpProxyBypassDomain,
                     ),
                 )
             }
@@ -198,8 +175,13 @@ class VPNService :
         return pfd.fd
     }
 
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun RoutePrefix.toIpPrefix() = IpPrefix(InetAddress.getByName(address), prefix)
+
     override fun sendNotification(notification: Notification) = service.sendNotification(notification)
 
     override fun cancelNotification(identifier: String, typeID: Int) = service.cancelNotification(identifier, typeID)
+
     // Upstream's App Store builds disable the loopback address; an APK install is never one.
-    override fun underAppStore(): Boolean = false}
+    override fun underAppStore(): Boolean = false
+}
