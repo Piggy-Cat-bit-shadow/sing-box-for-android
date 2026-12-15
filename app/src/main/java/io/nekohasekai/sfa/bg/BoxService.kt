@@ -1,4 +1,4 @@
-package io.nekohasekai.sfa.bg
+﻿package io.nekohasekai.sfa.bg
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -729,8 +729,8 @@ private fun recordPlatformFact(event: String, value: Any?) {
         }.start()
     }
 
-    override fun writeDebugMessage(message: String?) {
-        Log.d("sing-box", message!!)
+    override fun writeDebugMessage(message: String) {
+        Log.d("sing-box", message)
     }
 
     override fun connectSSHAgent(): Int = -1
