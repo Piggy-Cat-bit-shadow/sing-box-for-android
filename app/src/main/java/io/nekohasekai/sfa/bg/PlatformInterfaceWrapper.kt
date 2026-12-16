@@ -205,14 +205,14 @@ interface PlatformInterfaceWrapper : PlatformInterface {
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
         if (listener == null) return
-        // Keyed by the listener's identity: the core hands the SAME object back to the close, which is
-        // what makes the removal unambiguous when two cores hand over.
+        // Keyed by the core-provided registration identity: start and close arrive in different
+        // sing-ffi wrappers, but both wrappers return the same stable identity.
         DefaultNetworkMonitor.startListener(listener)
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
-        // Removes only THIS listener. `setListener(null)` used to clear the process-wide registration,
-        // so a stopping core's teardown could silence the core that had just taken over.
+        // Removes only the registration identified by this wrapper's stable identity. The wrapper
+        // itself is temporary and is released by the registry.
         if (listener != null) {
             DefaultNetworkMonitor.stopListener(listener)
         }
