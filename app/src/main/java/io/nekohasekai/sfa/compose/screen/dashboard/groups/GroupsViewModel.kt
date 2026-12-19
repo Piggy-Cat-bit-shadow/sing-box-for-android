@@ -11,7 +11,6 @@ import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
 import io.nekohasekai.sfa.utils.RemoteControlManager
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,12 +63,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
     val serviceStatus = _serviceStatus.asStateFlow()
     private var lastServiceStatus: Status = Status.Stopped
 
-    /** The latest selection attempt per group, keyed by the request identity the kernel echoes. */
-    private data class PendingSelection(val requestId: Long, val tag: String)
-
-    private val selectionRequestCounter = AtomicLong(0)
-    private val pendingSelections = mutableMapOf<String, PendingSelection>()
-    private val appliedRevisions = mutableMapOf<String, Long>()
+    private val selectionLedger = GroupSelectionLedger()
     private val selectionJson = Json { ignoreUnknownKeys = true }
 
     init {
@@ -108,6 +102,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
                         commandClient.connect()
                     }
                 } else {
+                    resetSelectionState(clearGroups = false)
                     if (isUsingSharedClient) {
                         commandClient.removeHandler(this@GroupsViewModel)
                     } else {
@@ -124,6 +119,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
 
     override fun onCleared() {
         super.onCleared()
+        selectionLedger.reset()
         if (isUsingSharedClient) {
             commandClient.removeHandler(this)
         } else {
@@ -136,12 +132,24 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
             return
         }
         if (status != Status.Started) {
-            updateState {
-                copy(
-                    groups = emptyList(),
-                    isLoading = false,
-                )
-            }
+            resetSelectionState(clearGroups = true)
+        }
+    }
+
+    /**
+     * Invalidates in-flight selections and their revisions at a connection generation boundary.
+     * The UI state is updated under the ledger lock by asynchronous read-backs/group snapshots;
+     * this reset is therefore the linearization point that makes them stale.
+     */
+    private fun resetSelectionState(clearGroups: Boolean) {
+        selectionLedger.reset()
+        updateState {
+            copy(
+                groups = if (clearGroups) emptyList() else groups,
+                isLoading = if (clearGroups) false else isLoading,
+                testingGroups = emptySet(),
+                showCloseConnectionsSnackbar = false,
+            )
         }
     }
 
@@ -203,9 +211,7 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
             return
         }
 
-        val requestId = selectionRequestCounter.incrementAndGet()
-        val expectedRevision = appliedRevisions[groupTag] ?: 0L
-        pendingSelections[groupTag] = PendingSelection(requestId, itemTag)
+        val attempt = selectionLedger.begin(groupTag, itemTag)
         // Optimistic, but only while the attempt is in flight: `settleSelection` removes the
         // pending entry, and `updateGroups` stops overlaying the moment it is gone.
         updateState {
@@ -221,21 +227,25 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
             try {
                 val document =
                     CommandTarget.useStandaloneClient {
-                        it.selectOutboundWithRequest(groupTag, itemTag, requestId, expectedRevision)
+                        it.selectOutboundWithRequest(
+                            groupTag,
+                            itemTag,
+                            attempt.requestId,
+                            attempt.expectedRevision,
+                        )
                     }
                 val readBack =
                     runCatching {
                         selectionJson.decodeFromString<SelectOutboundReadBack>(document)
                     }.getOrNull()
                 withContext(Dispatchers.Main) {
-                    settleSelection(groupTag, requestId, itemTag, readBack)
+                    settleSelection(attempt, readBack)
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    if (pendingSelections[groupTag]?.requestId == requestId) {
-                        pendingSelections.remove(groupTag)
+                    if (selectionLedger.fail(attempt)) {
+                        sendError(e)
                     }
-                    sendError(e)
                 }
             }
         }
@@ -249,46 +259,57 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
      * an answer from a core that cannot confirm identity, change nothing.
      */
     private fun settleSelection(
-        groupTag: String,
-        requestId: Long,
-        requestedTag: String,
+        attempt: GroupSelectionLedger.Attempt,
         readBack: SelectOutboundReadBack?,
     ) {
-        if (pendingSelections[groupTag]?.requestId != requestId) {
-            return
-        }
-        pendingSelections.remove(groupTag)
-        if (readBack == null || !readBack.supported || readBack.unconfirmed) {
+        val settlement =
+            selectionLedger.settle(
+                attempt,
+                supported = readBack?.supported == true,
+                unconfirmed = readBack?.unconfirmed == true,
+                appliedOutboundTag = readBack?.appliedOutboundTag,
+                appliedRevision = readBack?.appliedRevision ?: 0L,
+            )
+        if (settlement !is GroupSelectionLedger.Settlement.Applied) {
             // Capability answer: the selection was sent, but this core cannot say which attempt it
             // was. The groups stream is the authority; no revision is invented here.
             return
         }
-        val appliedTag = readBack.appliedOutboundTag ?: requestedTag
-        appliedRevisions[groupTag] = readBack.appliedRevision
-        updateState {
-            copy(
-                groups =
-                groups.map { group ->
-                    if (group.tag == groupTag) group.copy(selected = appliedTag) else group
-                },
-                showCloseConnectionsSnackbar = true,
-            )
+        selectionLedger.withCurrentGeneration(attempt.generation) {
+            updateState {
+                copy(
+                    groups =
+                    groups.map { group ->
+                        if (group.tag == settlement.groupTag) {
+                            group.copy(selected = settlement.appliedTag)
+                        } else {
+                            group
+                        }
+                    },
+                    showCloseConnectionsSnackbar = true,
+                )
+            }
+            sendEvent(GroupsEvent.GroupSelected(settlement.groupTag, settlement.appliedTag))
         }
-        sendEvent(GroupsEvent.GroupSelected(groupTag, appliedTag))
     }
 
     fun closeConnections() {
+        val generation = selectionLedger.currentGeneration()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 CommandTarget.useStandaloneClient { it.closeConnections() }
                 withContext(Dispatchers.Main) {
-                    dismissCloseConnectionsSnackbar()
+                    selectionLedger.withCurrentGeneration(generation) {
+                        dismissCloseConnectionsSnackbar()
+                    }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    dismissCloseConnectionsSnackbar()
+                    selectionLedger.withCurrentGeneration(generation) {
+                        dismissCloseConnectionsSnackbar()
+                        sendError(e)
+                    }
                 }
-                sendError(e)
             }
         }
     }
@@ -300,25 +321,33 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
     }
 
     fun urlTest(outboundTag: String) {
+        val generation = selectionLedger.currentGeneration()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 CommandTarget.useStandaloneClient { it.urlTest(outboundTag) }
             } catch (e: Exception) {
-                sendError(e)
+                selectionLedger.withCurrentGeneration(generation) {
+                    sendError(e)
+                }
             }
         }
     }
 
     fun urlTestGroup(groupTag: String) {
+        val generation = selectionLedger.currentGeneration()
         updateState { copy(testingGroups = testingGroups + groupTag) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 CommandTarget.useStandaloneClient { it.urlTest(groupTag) }
             } catch (e: Exception) {
-                sendError(e)
+                selectionLedger.withCurrentGeneration(generation) {
+                    sendError(e)
+                }
             } finally {
                 withContext(Dispatchers.Main) {
-                    updateState { copy(testingGroups = testingGroups - groupTag) }
+                    selectionLedger.withCurrentGeneration(generation) {
+                        updateState { copy(testingGroups = testingGroups - groupTag) }
+                    }
                 }
             }
         }
@@ -326,49 +355,44 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
 
     // CommandClient.Handler implementation
     override fun onConnected() {
-        viewModelScope.launch(Dispatchers.Main) {
-            // Connection established, waiting for groups
-        }
+        resetSelectionState(clearGroups = false)
     }
 
     override fun onDisconnected() {
-        viewModelScope.launch(Dispatchers.Main) {
-            updateState {
-                copy(
-                    groups = emptyList(),
-                    isLoading = false,
-                )
-            }
-        }
+        // CommandClient delivers this inside its generation lock before the next generation can
+        // dispatch. Reset the attempts and publish the empty list synchronously at that boundary.
+        resetSelectionState(clearGroups = true)
     }
 
     override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
+        val generation = selectionLedger.currentGeneration()
         viewModelScope.launch(Dispatchers.Default) {
             val currentGroups = uiState.value.groups
             val mergedGroups = newGroups.mergeGroups(currentGroups)
 
             withContext(Dispatchers.Main) {
-                val pending = pendingSelections.toMap()
-                updateState {
-                    val initialExpandedGroups = if (expandedGroups.isEmpty() && currentGroups.isEmpty()) {
-                        mergedGroups.filter { it.isExpand }.map { it.tag }.toSet()
-                    } else {
-                        expandedGroups
-                    }
-                    // The stream can arrive before the read-back and show the pre-selection
-                    // member. Overlay only the attempts that are still in flight - a settled or
-                    // failed attempt has no entry, so the stream is free to correct the row.
-                    val withPending =
-                        mergedGroups.map { group ->
-                            pending[group.tag]?.let { selection ->
-                                group.copy(selected = selection.tag)
-                            } ?: group
+                selectionLedger.withPendingIfCurrent(generation) { pending ->
+                    updateState {
+                        val initialExpandedGroups = if (expandedGroups.isEmpty() && currentGroups.isEmpty()) {
+                            mergedGroups.filter { it.isExpand }.map { it.tag }.toSet()
+                        } else {
+                            expandedGroups
                         }
-                    copy(
-                        groups = if (withPending == groups) groups else withPending,
-                        expandedGroups = initialExpandedGroups,
-                        isLoading = false,
-                    )
+                        // The stream can arrive before the read-back and show the pre-selection
+                        // member. Overlay only the attempts that are still in flight - a settled
+                        // or failed attempt has no entry, so the stream is free to correct the row.
+                        val withPending =
+                            mergedGroups.map { group ->
+                                pending[group.tag]?.let { selection ->
+                                    group.copy(selected = selection)
+                                } ?: group
+                            }
+                        copy(
+                            groups = if (withPending == groups) groups else withPending,
+                            expandedGroups = initialExpandedGroups,
+                            isLoading = false,
+                        )
+                    }
                 }
             }
         }
