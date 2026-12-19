@@ -1,4 +1,4 @@
-﻿package io.nekohasekai.sfa.compose.screen.tools
+package io.nekohasekai.sfa.compose.screen.tools
 
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -26,6 +26,7 @@ class TaildropSendTerminalTest {
                 { sendEntered.complete(Unit); throw IOException("local Send EOF") },
                 { throw AssertionError("finishFile must not follow a failed write") },
                 { awaits++; serverTerminal.await() },
+                chunkSize = 64,
             )
             assertEquals("server says permission denied", result)
         }
@@ -44,7 +45,9 @@ class TaildropSendTerminalTest {
         }
         var awaited = false
         try {
-            pumpTaildropSend(listOf({ badInput }), {}, {}, { awaited = true; awaitCancellation() })
+            pumpTaildropSend(listOf({ badInput }), {}, {}, { awaited = true; awaitCancellation() },
+                chunkSize = 64,
+            )
             throw AssertionError("local read failure must propagate")
         } catch (e: IOException) {
             assertEquals("local file vanished", e.message)
@@ -63,6 +66,7 @@ class TaildropSendTerminalTest {
                     { throw IOException("local Send EOF") },
                     {},
                     { entered.complete(Unit); awaited++; awaitCancellation() },
+                    chunkSize = 64,
                 )
             } catch (_: CancellationException) {
                 throw CancellationException("cancelled active wait")

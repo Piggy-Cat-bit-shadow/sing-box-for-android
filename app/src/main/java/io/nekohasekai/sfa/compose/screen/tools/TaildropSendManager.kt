@@ -68,58 +68,6 @@ data class TaildropSendState(
 )
 
 
-internal suspend fun pumpTaildropSend(
-    sources: List<() -> InputStream>,
-    writeChunk: (ByteArray) -> Unit,
-    finishFile: () -> Unit,
-    awaitFinish: suspend () -> String,
-): String {
-    for (source in sources) {
-        val sendFailed = source().use { input -> writeTaildropFile(input, writeChunk, finishFile) }
-        if (sendFailed) break
-    }
-    return awaitFinish()
-}
-
-/** Returns true when the stream rejected a write/chunk-complete; local read failures throw. */
-private fun writeTaildropFile(
-    input: InputStream,
-    writeChunk: (ByteArray) -> Unit,
-    finishFile: () -> Unit,
-): Boolean {
-    val chunkSize = TaildropChunkSize.toInt()
-    var reachedEnd = false
-    while (!reachedEnd) {
-        val chunk = ByteArray(chunkSize)
-        var filled = 0
-        while (filled < chunkSize) {
-            val read = input.read(chunk, filled, chunkSize - filled)
-            if (read < 0) {
-                reachedEnd = true
-                break
-            }
-            filled += read
-        }
-        if (filled > 0) {
-            try {
-                writeChunk(if (filled == chunkSize) chunk else chunk.copyOf(filled))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                return true
-            }
-        }
-    }
-    return try {
-        finishFile()
-        false
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        true
-    }
-}
-
 object TaildropSendManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _sessions = MutableStateFlow<List<TaildropSendState>>(emptyList())
@@ -265,10 +213,11 @@ object TaildropSendManager {
             holder.set(session)
 
             val errorMessage = pumpTaildropSend(
-                files.map { file -> { file.open() } },
-                { chunk -> session.writeChunk(chunk) },
-                { session.finishFile() },
-                { finish.await() },
+                sources = files.map { file -> { file.open() } },
+                writeChunk = { chunk -> session.writeChunk(chunk) },
+                finishFile = { session.finishFile() },
+                awaitFinish = { finish.await() },
+                chunkSize = TaildropChunkSize.toInt(),
             )
             updateSession(id) {
                 copy(finished = true, errorMessage = errorMessage.ifEmpty { null })
