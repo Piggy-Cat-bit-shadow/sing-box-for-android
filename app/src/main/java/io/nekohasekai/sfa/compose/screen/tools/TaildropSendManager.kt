@@ -211,16 +211,13 @@ object TaildropSendManager {
             )
             holder.set(session)
 
-            try {
-                for (file in files) {
-                    file.open().use { writeFile(session, it) }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // A failed send returns only after libbox has reported the stream
-                // status through onFinish; nothing was reported if the session was closed.
-                if (!finish.isCompleted) throw e
+            for (file in files) {
+                // A send failure is only the local write verdict now. Keep the session and wait
+                // for the receive loop to publish the server's terminal reason via onFinish.
+                // Exceptions while opening/reading the local file are local failures and must not
+                // wait for OnFinish (a local failure below closes the session before finishing).
+                val sendFailed = file.open().use { input -> writeFile(session, input) }
+                if (sendFailed) break
             }
 
             val errorMessage = finish.await()
@@ -249,7 +246,8 @@ object TaildropSendManager {
         }
     }
 
-    private fun writeFile(session: TaildropSendSession, input: InputStream) {
+    /** Returns true when the stream rejected a write/chunk-complete; local read failures throw. */
+    private fun writeFile(session: TaildropSendSession, input: InputStream): Boolean {
         val chunkSize = TaildropChunkSize.toInt()
         var reachedEnd = false
         while (!reachedEnd) {
@@ -264,10 +262,23 @@ object TaildropSendManager {
                 filled += read
             }
             if (filled > 0) {
-                session.writeChunk(if (filled == chunkSize) chunk else chunk.copyOf(filled))
+                try {
+                    session.writeChunk(if (filled == chunkSize) chunk else chunk.copyOf(filled))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return true
+                }
             }
         }
-        session.finishFile()
+        return try {
+            session.finishFile()
+            false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            true
+        }
     }
 
     private fun displayName(resolver: ContentResolver, uri: Uri): String {
