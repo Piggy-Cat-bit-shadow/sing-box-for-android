@@ -14,7 +14,9 @@ import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
 import io.nekohasekai.sfa.utils.RemoteControlManager
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +25,6 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -57,9 +58,12 @@ class ConnectionsViewModel :
 
     private val _visibleCount = MutableStateFlow(0)
 
-    private var connectionsStore: Connections? = null
-    private val connectionsLock = Any()
-    private val connectionUpdates = MutableStateFlow(0L)
+    private val connectionStore =
+        ConnectionStoreOwner<Connections, ConnectionEvents>(
+            create = { checkNotNull(newConnections()) },
+            apply = { store, events -> store.applyEvents(events) },
+        )
+    private val connectionUpdates = connectionStore.revisions
 
     override fun createInitialState() = ConnectionsUiState()
 
@@ -96,10 +100,7 @@ class ConnectionsViewModel :
     override fun onCleared() {
         super.onCleared()
         commandClient.disconnect()
-        synchronized(connectionsLock) {
-            connectionsStore?.close()
-            connectionsStore = null
-        }
+        connectionStore.detach().store?.close()
     }
 
     private suspend fun handleServiceStatusChange(status: Status) {
@@ -169,47 +170,59 @@ class ConnectionsViewModel :
     }
 
     override fun onDisconnected() {
-        viewModelScope.launch { clearConnections() }
+        // CommandClient delivers this while its generation lock is held. Detaching
+        // synchronously here is what makes the next generation's first event start a new
+        // store, instead of racing a delayed clear that could close that new store.
+        clearConnections()
     }
 
-    private suspend fun clearConnections() {
-        val revision = withContext(Dispatchers.Default) {
-            synchronized(connectionsLock) {
-                connectionsStore?.close()
-                connectionsStore = null
-                connectionUpdates.update { it + 1 }
-                connectionUpdates.value
-            }
+    private fun clearConnections() {
+        val reset = connectionStore.detach()
+        releaseConnections(reset)
+        viewModelScope.launch { clearRecycledConnections(reset) }
+    }
+
+    /**
+     * Closing the detached store is independent from viewModelScope: onCleared may cancel the
+     * scope before cleanup runs. The store has left the slot already, so this can only release
+     * its own generation.
+     */
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun releaseConnections(reset: ConnectionStoreOwner.Reset<Connections>) {
+        val store = reset.store ?: return
+        GlobalScope.launch(Dispatchers.IO) {
+            store.close()
         }
-        if (revision == connectionUpdates.value) {
+    }
+
+    private fun clearRecycledConnections(reset: ConnectionStoreOwner.Reset<Connections>) {
+        if (connectionStore.isCurrent(reset)) {
             updateState { copy(connections = emptyList(), hasActiveConnections = false, isLoading = false) }
         }
     }
 
     override fun writeConnectionEvents(events: ConnectionEvents) {
-        synchronized(connectionsLock) {
-            val store = connectionsStore ?: checkNotNull(newConnections()).also { connectionsStore = it }
-            store.applyEvents(events)
-            connectionUpdates.update { it + 1 }
-        }
+        connectionStore.write(events)
     }
 
     suspend fun collectConnections() {
         val query = uiState.map { Triple(it.stateFilter, it.sort, it.searchText) }.distinctUntilChanged()
-        combine(connectionUpdates, query) { revision, (filter, sort, search) ->
-            val page = synchronized(connectionsLock) {
-                connectionsStore?.query(filter.libboxValue, sort.libboxValue, search, 0)
+        combine(connectionUpdates, query) { _, (filter, sort, search) ->
+            connectionStore.snapshot { store ->
+                store?.query(filter.libboxValue, sort.libboxValue, search, 0)?.let { page ->
+                    page.items.map { Connection.from(it) } to page.hasActive
+                }
             }
-            Triple(revision, page?.items?.map { Connection.from(it) }, page?.hasActive == true)
-        }.flowOn(Dispatchers.Default).conflate().collect { (revision, items, hasActive) ->
-            if (items != null && revision == connectionUpdates.value) {
+        }.flowOn(Dispatchers.Default).conflate().collect { snapshot ->
+            val (items, hasActive) = snapshot.value ?: return@collect
+            if (snapshot.revision == connectionStore.currentRevision) {
                 updateState { copy(connections = items, hasActiveConnections = hasActive, isLoading = false) }
             }
         }
     }
 
     fun connectionDetails(id: String): Flow<Connection?> = connectionUpdates.map {
-        val connection = synchronized(connectionsLock) { connectionsStore?.get(id) }
+        val connection = connectionStore.read { store -> store?.get(id) }
         connection?.takeIf { it.id.isNotEmpty() }?.let { Connection.from(it) }
     }.flowOn(Dispatchers.Default)
 }

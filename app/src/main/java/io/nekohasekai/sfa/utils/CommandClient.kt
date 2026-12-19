@@ -36,32 +36,25 @@ open class CommandClient(
         localOnly: Boolean = false,
     ) : this(scope, listOf(connectionType), handler, localOnly)
 
-    private val additionalHandlers = mutableListOf<Handler>()
-    private var cachedGroups: MutableList<OutboundGroup>? = null
-    private var cachedOutbounds: List<OutboundGroupItem>? = null
+    private val generation =
+        CommandGeneration<
+            Handler,
+            OutboundGroup,
+            OutboundGroupItem,
+            io.nekohasekai.libbox.CommandClient,
+        >(
+            primary = handler,
+            updateGroups = { target, groups -> target.updateGroups(groups) },
+            updateOutbounds = { target, outbounds -> target.updateOutbounds(outbounds) },
+            targetIsCurrent = { target -> localOnly || target === CommandTarget.remoteServer },
+        )
 
     fun addHandler(handler: Handler) {
-        synchronized(additionalHandlers) {
-            if (!additionalHandlers.contains(handler)) {
-                additionalHandlers.add(handler)
-                cachedGroups?.let { groups ->
-                    handler.updateGroups(groups)
-                }
-                cachedOutbounds?.let { outbounds ->
-                    handler.updateOutbounds(outbounds)
-                }
-            }
-        }
+        generation.addHandler(handler)
     }
 
     fun removeHandler(handler: Handler) {
-        synchronized(additionalHandlers) {
-            additionalHandlers.remove(handler)
-        }
-    }
-
-    private fun getAllHandlers(): List<Handler> = synchronized(additionalHandlers) {
-        listOf(handler) + additionalHandlers
+        generation.removeHandler(handler)
     }
 
     enum class ConnectionType {
@@ -99,32 +92,22 @@ open class CommandClient(
         fun writeConnectionEvents(events: ConnectionEvents) {}
     }
 
-    private val access = Any()
-    private var connectionEpoch = 0
-    private var commandClient: io.nekohasekai.libbox.CommandClient? = null
-
     fun connect() {
-        val epoch: Int
-        val previousClient: io.nekohasekai.libbox.CommandClient?
-        synchronized(access) {
-            epoch = ++connectionEpoch
-            previousClient = commandClient
-            commandClient = null
-        }
+        val remoteServer = if (localOnly) null else CommandTarget.remoteServer
+        val begin =
+            generation.begin(remoteServer) { handlers ->
+                handlers.forEach { it.onDisconnected() }
+            }
+        val ticket = begin.ticket
+        val previousClient = begin.previousClient
         // A remote connect dials over the network and blocks until the probe
         // completes, so it must run off the main thread.
-        if (previousClient != null) {
-            // The dropped Go-side Disconnected callback is suppressed by the epoch
-            // bump, so the owner-initiated disconnect is reported deterministically.
-            getAllHandlers().forEach { it.onDisconnected() }
-        }
         scope.launch(Dispatchers.IO) {
             previousClient?.use { client ->
                 runCatching {
                     client.disconnect()
                 }
             }
-            val remoteServer = if (localOnly) null else CommandTarget.remoteServer
             val newClient: io.nekohasekai.libbox.CommandClient
             try {
                 val options = CommandClientOptions(
@@ -143,10 +126,14 @@ open class CommandClient(
                 newClient =
                     if (remoteServer != null) {
                         checkNotNull(
-                            newRemoteCommandClient(ClientHandler(this@CommandClient, epoch), options, CommandTarget.libboxOptions(remoteServer)),
+                            newRemoteCommandClient(
+                                ClientHandler(this@CommandClient, ticket),
+                                options,
+                                CommandTarget.libboxOptions(remoteServer),
+                            ),
                         )
                     } else {
-                        checkNotNull(newCommandClient(ClientHandler(this@CommandClient, epoch), options))
+                        checkNotNull(newCommandClient(ClientHandler(this@CommandClient, ticket), options))
                     }
                 try {
                     newClient.connect()
@@ -160,20 +147,12 @@ open class CommandClient(
                 }
             } catch (e: Exception) {
                 Log.d("CommandClient", "connect failed", e)
-                if (isActiveEpoch(epoch)) {
+                generation.runIfCurrent(ticket) {
                     handler.onConnectionError(e.message ?: e.toString())
                 }
                 return@launch
             }
-            val stale =
-                synchronized(access) {
-                    if (epoch != connectionEpoch) {
-                        true
-                    } else {
-                        commandClient = newClient
-                        false
-                    }
-                }
+            val stale = !generation.attach(ticket, newClient)
             if (stale) {
                 newClient.use {
                     runCatching {
@@ -186,14 +165,11 @@ open class CommandClient(
 
     @OptIn(DelicateCoroutinesApi::class)
     fun disconnect() {
-        val client: io.nekohasekai.libbox.CommandClient?
-        synchronized(access) {
-            connectionEpoch++
-            client = commandClient
-            commandClient = null
-        }
+        val client =
+            generation.disconnect { handlers ->
+                handlers.forEach { it.onDisconnected() }
+            }
         if (client != null) {
-            getAllHandlers().forEach { it.onDisconnected() }
             // The owning scope may already be cancelled when this is called from
             // ViewModel.onCleared, so the connection is released independently.
             GlobalScope.launch(Dispatchers.IO) {
@@ -206,68 +182,81 @@ open class CommandClient(
         }
     }
 
-    private fun isActiveEpoch(epoch: Int): Boolean = synchronized(access) { epoch == connectionEpoch }
-
-    private class ClientHandler(client: CommandClient, private val epoch: Int) : CommandClientHandler {
+    private class ClientHandler(
+        client: CommandClient,
+        private val ticket: CommandGeneration.Ticket,
+    ) : CommandClientHandler {
         private val client = WeakReference(client)
 
-        private inline fun withActiveClient(block: CommandClient.() -> Unit) {
+        private inline fun forEachCurrent(
+            crossinline block: (CommandClient, CommandClient.Handler) -> Unit,
+        ) {
             val client = client.get() ?: return
-            if (client.isActiveEpoch(epoch)) client.block()
+            client.generation.forEachCurrent(ticket) { handler -> block(client, handler) }
         }
 
-        override fun connected() = withActiveClient {
-            getAllHandlers().forEach { it.onConnected() }
-            Log.d("CommandClient", "connected")
-        }
-
-        override fun disconnected(message: String) = withActiveClient {
-            getAllHandlers().forEach { it.onDisconnected() }
-            if (message.isNotEmpty()) {
-                handler.onConnectionError(message)
+        override fun connected() {
+            val client = client.get() ?: return
+            if (client.generation.forEachCurrent(ticket) { it.onConnected() }) {
+                Log.d("CommandClient", "connected")
             }
-            Log.d("CommandClient", "disconnected: $message")
         }
 
-        override fun writeGroups(message: List<OutboundGroup>) = withActiveClient {
-            val groups = message.toMutableList()
-            cachedGroups = groups
-            getAllHandlers().forEach { it.updateGroups(groups) }
+        override fun disconnected(message: String) {
+            val client = client.get() ?: return
+            client.generation.runIfCurrent(ticket) { handlers ->
+                for (handler in handlers) {
+                    if (!client.generation.isCurrent(ticket)) return@runIfCurrent
+                    handler.onDisconnected()
+                }
+                if (client.generation.isCurrent(ticket) && message.isNotEmpty()) {
+                    client.handler.onConnectionError(message)
+                }
+                if (client.generation.isCurrent(ticket)) {
+                    Log.d("CommandClient", "disconnected: $message")
+                }
+            }
         }
 
-        override fun writeOutbounds(message: List<OutboundGroupItem>) = withActiveClient {
-            cachedOutbounds = message
-            getAllHandlers().forEach { it.updateOutbounds(message) }
+        override fun writeGroups(message: List<OutboundGroup>) {
+            val client = client.get() ?: return
+            client.generation.writeGroups(ticket, message)
         }
 
-        override fun setDefaultLogLevel(level: Int) = withActiveClient {
-            getAllHandlers().forEach { it.setDefaultLogLevel(level) }
+        override fun writeOutbounds(message: List<OutboundGroupItem>) {
+            val client = client.get() ?: return
+            client.generation.writeOutbounds(ticket, message)
         }
 
-        override fun clearLogs() = withActiveClient {
-            getAllHandlers().forEach { it.clearLogs() }
+        override fun setDefaultLogLevel(level: Int) = forEachCurrent { _, handler ->
+            handler.setDefaultLogLevel(level)
         }
 
-        override fun writeLogs(messageList: List<LogEntry>) = withActiveClient {
-            getAllHandlers().forEach { it.appendLogs(messageList) }
+        override fun clearLogs() = forEachCurrent { _, handler ->
+            handler.clearLogs()
         }
 
-        override fun writeStatus(message: StatusMessage) = withActiveClient {
-            getAllHandlers().forEach { it.updateStatus(message) }
+        override fun writeLogs(messageList: List<LogEntry>) = forEachCurrent { _, handler ->
+            handler.appendLogs(messageList)
         }
 
-        override fun initializeClashMode(modeList: List<String>, currentMode: String) = withActiveClient {
-            getAllHandlers().forEach { it.initializeClashMode(modeList, currentMode) }
+        override fun writeStatus(message: StatusMessage) = forEachCurrent { _, handler ->
+            handler.updateStatus(message)
         }
 
-        override fun updateClashMode(newMode: String) = withActiveClient {
-            getAllHandlers().forEach { it.updateClashMode(newMode) }
+        override fun initializeClashMode(modeList: List<String>, currentMode: String) =
+            forEachCurrent { _, handler ->
+                handler.initializeClashMode(modeList, currentMode)
+            }
+
+        override fun updateClashMode(newMode: String) = forEachCurrent { _, handler ->
+            handler.updateClashMode(newMode)
         }
 
         override fun writeConnectionEvents(events: ConnectionEvents?) {
             events?.use { pendingEvents ->
-                withActiveClient {
-                    getAllHandlers().forEach { it.writeConnectionEvents(pendingEvents) }
+                forEachCurrent { _, handler ->
+                    handler.writeConnectionEvents(pendingEvents)
                 }
             }
         }
