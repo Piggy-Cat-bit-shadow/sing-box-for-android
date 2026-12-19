@@ -67,6 +67,59 @@ data class TaildropSendState(
     val errorMessage: String? = null,
 )
 
+
+internal suspend fun pumpTaildropSend(
+    sources: List<() -> InputStream>,
+    writeChunk: (ByteArray) -> Unit,
+    finishFile: () -> Unit,
+    awaitFinish: suspend () -> String,
+): String {
+    for (source in sources) {
+        val sendFailed = source().use { input -> writeTaildropFile(input, writeChunk, finishFile) }
+        if (sendFailed) break
+    }
+    return awaitFinish()
+}
+
+/** Returns true when the stream rejected a write/chunk-complete; local read failures throw. */
+private fun writeTaildropFile(
+    input: InputStream,
+    writeChunk: (ByteArray) -> Unit,
+    finishFile: () -> Unit,
+): Boolean {
+    val chunkSize = TaildropChunkSize.toInt()
+    var reachedEnd = false
+    while (!reachedEnd) {
+        val chunk = ByteArray(chunkSize)
+        var filled = 0
+        while (filled < chunkSize) {
+            val read = input.read(chunk, filled, chunkSize - filled)
+            if (read < 0) {
+                reachedEnd = true
+                break
+            }
+            filled += read
+        }
+        if (filled > 0) {
+            try {
+                writeChunk(if (filled == chunkSize) chunk else chunk.copyOf(filled))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return true
+            }
+        }
+    }
+    return try {
+        finishFile()
+        false
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        true
+    }
+}
+
 object TaildropSendManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _sessions = MutableStateFlow<List<TaildropSendState>>(emptyList())
@@ -211,16 +264,12 @@ object TaildropSendManager {
             )
             holder.set(session)
 
-            for (file in files) {
-                // A send failure is only the local write verdict now. Keep the session and wait
-                // for the receive loop to publish the server's terminal reason via onFinish.
-                // Exceptions while opening/reading the local file are local failures and must not
-                // wait for OnFinish (a local failure below closes the session before finishing).
-                val sendFailed = file.open().use { input -> writeFile(session, input) }
-                if (sendFailed) break
-            }
-
-            val errorMessage = finish.await()
+            val errorMessage = pumpTaildropSend(
+                files.map { file -> { file.open() } },
+                { chunk -> session.writeChunk(chunk) },
+                { session.finishFile() },
+                { finish.await() },
+            )
             updateSession(id) {
                 copy(finished = true, errorMessage = errorMessage.ifEmpty { null })
             }
@@ -243,41 +292,6 @@ object TaildropSendManager {
             for (file in files) {
                 file.close()
             }
-        }
-    }
-
-    /** Returns true when the stream rejected a write/chunk-complete; local read failures throw. */
-    private fun writeFile(session: TaildropSendSession, input: InputStream): Boolean {
-        val chunkSize = TaildropChunkSize.toInt()
-        var reachedEnd = false
-        while (!reachedEnd) {
-            val chunk = ByteArray(chunkSize)
-            var filled = 0
-            while (filled < chunkSize) {
-                val read = input.read(chunk, filled, chunkSize - filled)
-                if (read < 0) {
-                    reachedEnd = true
-                    break
-                }
-                filled += read
-            }
-            if (filled > 0) {
-                try {
-                    session.writeChunk(if (filled == chunkSize) chunk else chunk.copyOf(filled))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    return true
-                }
-            }
-        }
-        return try {
-            session.finishFile()
-            false
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            true
         }
     }
 
