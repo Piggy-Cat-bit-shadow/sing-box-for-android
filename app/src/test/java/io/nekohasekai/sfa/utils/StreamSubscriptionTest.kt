@@ -81,7 +81,9 @@ class StreamSubscriptionTest {
             },
         )
         assertTrue(currentCallbackRan)
-        assertEquals(1, second.closedByAutoCloseable.get())
+        awaitClosed(second)
+        assertEquals(1, second.closedByCallback.get())
+        assertEquals(0, second.closedByAutoCloseable.get())
         assertFalse(subscription.isCurrent(secondToken))
         assertFalse(subscription.discard(secondToken))
     }
@@ -145,5 +147,59 @@ class StreamSubscriptionTest {
         openThread.join(5000)
         assertEquals(listOf("discard-state", "discard-callback-done", "open"), order)
         assertTrue(subscription.isCurrent(newToken))
+    }
+
+    @Test
+    fun withCurrentStateUpdateIsAtomicAgainstDiscardAndLaterOpen() {
+        val subscription = StreamSubscription<FakeSession> { it.closedByCallback.incrementAndGet() }
+        val token = subscription.open()
+        val session = FakeSession("status-session")
+        subscription.store(token, session)
+        val order = Collections.synchronizedList(mutableListOf<String>())
+        val statusEntered = CountDownLatch(1)
+        val releaseStatus = CountDownLatch(1)
+        val statusThread =
+            thread(name = "status-with-current") {
+                subscription.withCurrent(token) {
+                    order.add("status-check")
+                    statusEntered.countDown()
+                    assertTrue(releaseStatus.await(5, TimeUnit.SECONDS))
+                    order.add("status-apply")
+                }
+            }
+        assertTrue(statusEntered.await(5, TimeUnit.SECONDS))
+
+        val discardDone = CountDownLatch(1)
+        var discardAccepted = false
+        val errorThread =
+            thread(name = "error-discard") {
+                discardAccepted =
+                    subscription.discard(token) {
+                        order.add("error-reset")
+                    }
+                discardDone.countDown()
+            }
+        assertFalse(
+            "error discard must wait for the in-flight status state update",
+            discardDone.await(200, TimeUnit.MILLISECONDS),
+        )
+        releaseStatus.countDown()
+        statusThread.join(5000)
+        assertTrue(discardDone.await(5, TimeUnit.SECONDS))
+        errorThread.join(5000)
+        assertTrue(discardAccepted)
+        assertEquals(listOf("status-check", "status-apply", "error-reset"), order)
+        awaitClosed(session)
+        assertEquals(1, session.closedByCallback.get())
+        assertEquals(0, session.closedByAutoCloseable.get())
+
+        var staleBlockRan = false
+        val staleResult =
+            subscription.withCurrent(token) {
+                staleBlockRan = true
+                "stale"
+            }
+        assertEquals(null, staleResult)
+        assertFalse(staleBlockRan)
     }
 }

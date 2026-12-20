@@ -37,11 +37,12 @@ class OpenConnectStatusViewModel : BaseViewModel<OpenConnectStatusState, Nothing
                             object : VPNStatusHandler {
                                 override fun onStatusUpdate(status: VPNStatusUpdate) {
                                     val endpoints = status.openConnectEndpoints()
-                                    if (!statusSubscription.isCurrent(token)) return
                                     viewModelScope.launch {
-                                        if (!statusSubscription.isCurrent(token)) return@launch
-                                        if (!currentState.isSubscribed) return@launch
-                                        updateState { copy(endpoints = endpoints) }
+                                        statusSubscription.withCurrent(token) {
+                                            if (currentState.isSubscribed) {
+                                                updateState { copy(endpoints = endpoints) }
+                                            }
+                                        }
                                     }
                                 }
 
