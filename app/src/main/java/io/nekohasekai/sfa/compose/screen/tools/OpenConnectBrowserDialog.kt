@@ -56,7 +56,10 @@ fun OpenConnectBrowserDialog(
     val unsupportedMessage = stringResource(R.string.endpoint_globalprotect_sso_unsupported_android)
     val missingCookieMessage = stringResource(R.string.endpoint_browser_cookie_missing)
     val profileUnavailableMessage = stringResource(R.string.endpoint_browser_profile_unavailable)
-    val storageID = if (request.cacheID.isEmpty()) endpointTag else "${request.cacheID}:$endpointTag"
+    val storageID =
+        request.storageID.ifEmpty {
+            if (request.cacheID.isEmpty()) endpointTag else "${request.cacheID}:$endpointTag"
+        }
     val browser = remember(challengeID, storageID, request) {
         OpenConnectWebViewBrowser(
             request,

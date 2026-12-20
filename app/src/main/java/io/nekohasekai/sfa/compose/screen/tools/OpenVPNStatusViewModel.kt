@@ -1,60 +1,18 @@
 package io.nekohasekai.sfa.compose.screen.tools
 
 import androidx.lifecycle.viewModelScope
-import io.nekohasekai.libbox.OpenVPNChallengeResponse
-import io.nekohasekai.libbox.OpenVPNStatusHandler
-import io.nekohasekai.libbox.OpenVPNStatusSubscription
-import io.nekohasekai.libbox.OpenVPNStatusUpdate
+import io.nekohasekai.libbox.VPNStatusHandler
+import io.nekohasekai.libbox.VPNStatusSubscription
+import io.nekohasekai.libbox.VPNStatusUpdate
 import io.nekohasekai.sfa.compose.base.BaseViewModel
 import io.nekohasekai.sfa.utils.CommandTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class OpenVPNChallengeData(
-    val id: String,
-    val kind: String,
-    val username: String,
-    val message: String,
-    val url: String,
-    val secretMessage: String,
-    val echo: Boolean,
-    val previousError: String,
-    val deadline: Long,
-)
-
-data class OpenVPNTunnelInfoData(
-    val server: String,
-    val network: String,
-    val cipher: String,
-    val ipv4: List<String>,
-    val ipv6: List<String>,
-    val dns: List<String>,
-    val mtu: Int,
-    val connectedSince: Long,
-)
-
-data class OpenVPNEndpointData(
-    val endpointTag: String,
-    val state: String,
-    val stateText: String,
-    val challenge: OpenVPNChallengeData?,
-    val error: String,
-    val tunnelInfo: OpenVPNTunnelInfoData?,
-)
-
-data class OpenVPNStatusState(
-    val endpoints: List<OpenVPNEndpointData> = emptyList(),
-    val isSubscribed: Boolean = false,
-)
-
 class OpenVPNStatusViewModel : BaseViewModel<OpenVPNStatusState, Nothing>() {
-    companion object {
-        private const val MIN_API_VERSION_OPENVPN = 3
-    }
-
     @Volatile
-    private var subscription: OpenVPNStatusSubscription? = null
+    private var subscription: VPNStatusSubscription? = null
 
     override fun createInitialState() = OpenVPNStatusState()
 
@@ -65,17 +23,17 @@ class OpenVPNStatusViewModel : BaseViewModel<OpenVPNStatusState, Nothing>() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val session = CommandTarget.useStandaloneClient { client ->
-                    if (client.getAPIVersion() < MIN_API_VERSION_OPENVPN) {
+                    if (client.getAPIVersion() < MIN_API_VERSION_VPN) {
                         viewModelScope.launch {
                             updateState { copy(endpoints = emptyList(), isSubscribed = false) }
                             subscription = null
                         }
                         return@launch
                     }
-                    client.subscribeOpenVPNStatus(
-                        object : OpenVPNStatusHandler {
-                            override fun onStatusUpdate(status: OpenVPNStatusUpdate) {
-                                val endpoints = convertUpdate(status)
+                    client.subscribeVPNStatus(
+                        object : VPNStatusHandler {
+                            override fun onStatusUpdate(status: VPNStatusUpdate) {
+                                val endpoints = status.openVpnEndpoints()
                                 viewModelScope.launch {
                                     if (!currentState.isSubscribed) return@launch
                                     updateState { copy(endpoints = endpoints) }
@@ -128,7 +86,12 @@ class OpenVPNStatusViewModel : BaseViewModel<OpenVPNStatusState, Nothing>() {
         secret: String,
     ): String? = withContext(Dispatchers.IO) {
         try {
-            CommandTarget.useStandaloneClient { it.submitOpenVPNChallengeResponse(endpointTag, challengeID, OpenVPNChallengeResponse(username, password, secret)) }
+            CommandTarget.useStandaloneClient {
+                it.submitVPNFormResponse(
+                    openVpnAuthTarget(endpointTag, challengeID),
+                    openVpnFormValues(username, password, secret),
+                )
+            }
             null
         } catch (e: Exception) {
             e.message ?: "submit challenge response failed"
@@ -139,44 +102,4 @@ class OpenVPNStatusViewModel : BaseViewModel<OpenVPNStatusState, Nothing>() {
         cancel()
         super.onCleared()
     }
-
-    private fun convertUpdate(status: OpenVPNStatusUpdate): List<OpenVPNEndpointData> = status.endpoints.map(::convertEndpoint)
-
-    private fun convertEndpoint(
-        endpoint: io.nekohasekai.libbox.OpenVPNEndpointStatus,
-    ): OpenVPNEndpointData = OpenVPNEndpointData(
-        endpointTag = endpoint.endpointTag,
-        state = endpoint.state,
-        stateText = endpoint.stateText,
-        challenge = if (endpoint.hasChallenge) convertChallenge(endpoint.challenge) else null,
-        error = endpoint.error,
-        tunnelInfo = if (endpoint.hasTunnelInfo) convertTunnelInfo(endpoint.tunnelInfo) else null,
-    )
-
-    private fun convertChallenge(
-        challenge: io.nekohasekai.libbox.OpenVPNChallenge,
-    ): OpenVPNChallengeData = OpenVPNChallengeData(
-        id = challenge.id,
-        kind = challenge.kind,
-        username = challenge.username,
-        message = challenge.message,
-        url = challenge.url,
-        secretMessage = challenge.secretMessage,
-        echo = challenge.echo,
-        previousError = challenge.previousError,
-        deadline = challenge.deadline,
-    )
-
-    private fun convertTunnelInfo(
-        info: io.nekohasekai.libbox.OpenVPNTunnelInfo,
-    ): OpenVPNTunnelInfoData = OpenVPNTunnelInfoData(
-        server = info.server,
-        network = info.network,
-        cipher = info.cipher,
-        ipv4 = info.iPv4,
-        ipv6 = info.iPv6,
-        dns = info.dns,
-        mtu = info.mtu,
-        connectedSince = info.connectedSince,
-    )
 }
