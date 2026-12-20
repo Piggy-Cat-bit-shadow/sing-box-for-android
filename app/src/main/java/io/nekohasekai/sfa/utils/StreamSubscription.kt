@@ -16,6 +16,8 @@ class StreamSubscription<T : Any>(private val closeSession: (T) -> Unit) {
         ++generation
     }
 
+    fun isCurrent(token: Long): Boolean = synchronized(access) { generation == token }
+
     fun store(token: Long, newSession: T) {
         synchronized(access) {
             if (generation == token) {
@@ -33,17 +35,19 @@ class StreamSubscription<T : Any>(private val closeSession: (T) -> Unit) {
         }
     }
 
-    fun discard(token: Long) {
+    fun discard(token: Long, onDiscarded: (() -> Unit)? = null): Boolean {
         val current: T?
         synchronized(access) {
-            if (generation != token) return
+            if (generation != token) return false
             current = session
             session = null
             generation++
+            onDiscarded?.invoke()
         }
         if (current is AutoCloseable) {
             runCatching { current.close() }
         }
+        return true
     }
 
     private fun dropCurrent() {

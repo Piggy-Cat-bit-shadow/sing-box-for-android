@@ -1,5 +1,7 @@
 package io.nekohasekai.sfa.compose.screen.tools
 
+import android.content.Intent
+import android.net.Uri
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -87,6 +90,7 @@ fun OpenConnectEndpointScreen(
     var browserChallengeID by remember { mutableStateOf<String?>(null) }
     val authChallenge = if (endpoint.state == "auth-pending") endpoint.authChallenge else null
     val browserRequest = authChallenge?.browser
+    val context = LocalContext.current
 
     LaunchedEffect(endpoint.error) {
         if (endpoint.error.isNotEmpty()) {
@@ -183,6 +187,16 @@ fun OpenConnectEndpointScreen(
                     }
                     if (authChallenge.message.isNotEmpty()) {
                         Text(authChallenge.message, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (authChallenge.openURL.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authChallenge.openURL)))
+                            },
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Text(stringResource(R.string.endpoint_open_auth_url))
+                        }
                     }
                     when {
                         browserRequest?.completionMode == OpenConnectBrowserCompletionMode.HEADER -> Text(

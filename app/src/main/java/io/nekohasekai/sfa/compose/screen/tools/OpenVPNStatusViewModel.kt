@@ -6,73 +6,65 @@ import io.nekohasekai.libbox.VPNStatusSubscription
 import io.nekohasekai.libbox.VPNStatusUpdate
 import io.nekohasekai.sfa.compose.base.BaseViewModel
 import io.nekohasekai.sfa.utils.CommandTarget
+import io.nekohasekai.sfa.utils.StreamSubscription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class OpenVPNStatusViewModel : BaseViewModel<OpenVPNStatusState, Nothing>() {
-    @Volatile
-    private var subscription: VPNStatusSubscription? = null
+    private val statusSubscription =
+        StreamSubscription<VPNStatusSubscription> { it.use { sub -> sub.goClose() } }
 
     override fun createInitialState() = OpenVPNStatusState()
 
     fun subscribe() {
         if (currentState.isSubscribed) return
+        val token = statusSubscription.open()
         updateState { copy(isSubscribed = true) }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val session = CommandTarget.useStandaloneClient { client ->
                     if (client.getAPIVersion() < MIN_API_VERSION_VPN) {
-                        viewModelScope.launch {
+                        statusSubscription.discard(token) {
                             updateState { copy(endpoints = emptyList(), isSubscribed = false) }
-                            subscription = null
                         }
                         return@launch
                     }
-                    client.subscribeVPNStatus(
-                        object : VPNStatusHandler {
-                            override fun onStatusUpdate(status: VPNStatusUpdate) {
-                                val endpoints = status.openVpnEndpoints()
-                                viewModelScope.launch {
-                                    if (!currentState.isSubscribed) return@launch
-                                    updateState { copy(endpoints = endpoints) }
+                    checkNotNull(
+                        client.subscribeVPNStatus(
+                            object : VPNStatusHandler {
+                                override fun onStatusUpdate(status: VPNStatusUpdate) {
+                                    val endpoints = status.openVpnEndpoints()
+                                    if (!statusSubscription.isCurrent(token)) return
+                                    viewModelScope.launch {
+                                        if (!statusSubscription.isCurrent(token)) return@launch
+                                        if (!currentState.isSubscribed) return@launch
+                                        updateState { copy(endpoints = endpoints) }
+                                    }
                                 }
-                            }
 
-                            override fun onError(message: String) {
-                                viewModelScope.launch {
-                                    if (!currentState.isSubscribed) return@launch
-                                    updateState { copy(endpoints = emptyList(), isSubscribed = false) }
-                                    val current = subscription
-                                    subscription = null
-                                    runCatching { current?.use { it.goClose() } }
-                                    sendErrorMessage(message)
+                                override fun onError(message: String) {
+                                    statusSubscription.discard(token) {
+                                        updateState { copy(endpoints = emptyList(), isSubscribed = false) }
+                                        sendErrorMessage(message)
+                                    }
                                 }
-                            }
-                        },
+                            },
+                        ),
                     )
                 }
-                if (!currentState.isSubscribed) {
-                    runCatching { session?.use { it.goClose() } }
-                    return@launch
-                }
-                subscription = session
+                statusSubscription.store(token, session)
             } catch (_: Exception) {
-                viewModelScope.launch {
+                statusSubscription.discard(token) {
                     updateState { copy(endpoints = emptyList(), isSubscribed = false) }
-                    val current = subscription
-                    subscription = null
-                    runCatching { current?.use { it.goClose() } }
                 }
             }
         }
     }
 
     fun cancel() {
-        val current = subscription
-        subscription = null
-        runCatching { current?.use { it.goClose() } }
+        statusSubscription.close()
         updateState { copy(endpoints = emptyList(), isSubscribed = false) }
     }
 

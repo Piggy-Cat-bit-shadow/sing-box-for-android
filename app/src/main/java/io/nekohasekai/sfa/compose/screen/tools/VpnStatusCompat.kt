@@ -88,6 +88,7 @@ data class OpenConnectAuthChallengeData(
     val error: String,
     val form: OpenConnectAuthFormData?,
     val browser: OpenConnectBrowserRequestData?,
+    val openURL: String = "",
 )
 
 data class OpenConnectBrowserCookieData(
@@ -221,6 +222,7 @@ internal fun VPNAuthChallenge.toOpenConnectAuthChallengeData(): OpenConnectAuthC
             null
         },
         browser = if (hasBrowser) browser.toOpenConnectBrowserRequestData() else null,
+        openURL = openURL,
     )
 
 internal fun VPNBrowserRequest.toOpenConnectBrowserRequestData(): OpenConnectBrowserRequestData {

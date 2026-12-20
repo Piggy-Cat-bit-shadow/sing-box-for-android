@@ -218,6 +218,11 @@ class VpnStatusCompatTest {
         // hasForm=false must not leak a stale non-empty form payload.
         val staleForm = challenge(hasForm = false, fields = listOf(field("username", value = "stale")))
         assertNull(staleForm.toOpenConnectAuthChallengeData().form)
+
+        val urlChallenge = challenge(openURL = "https://sso.example/login")
+        assertEquals("https://sso.example/login", urlChallenge.toOpenConnectAuthChallengeData().openURL)
+        assertNull(urlChallenge.toOpenConnectAuthChallengeData().form)
+        assertNull(urlChallenge.toOpenConnectAuthChallengeData().browser)
     }
 
     @Test
