@@ -1,4 +1,4 @@
-﻿package io.nekohasekai.sfa.bg
+package io.nekohasekai.sfa.bg
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -41,6 +41,7 @@ import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.hasPermission
+import io.nekohasekai.sfa.utils.ActiveCoreRuntime
 import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.vendor.Vendor
 import org.json.JSONObject
@@ -203,6 +204,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
         }
         commandServer.setPlatformAutoRedirectPreparer(RootAutoRedirectPreparer)
         this.commandServer = commandServer
+        ActiveCoreRuntime.attachCommandServer(commandServer)
         // Created after start() so the sink lives strictly inside the server's lifetime. The call
         // itself binds the server's StartedService, which NewCommandServer already created; what it
         // must not do is exist for a server whose start() threw.
@@ -359,10 +361,8 @@ private fun recordPlatformFact(event: String, value: Any?) {
                 service.stopSelf()
                 return
             }
-            val outcome = try {
-                JSONObject(
-                    commandServer.applyServiceChangeReportWithRequest(requestId, content, overrides),
-                )
+            val outcomeDocument = try {
+                commandServer.applyServiceChangeReportWithRequest(requestId, content, overrides)
             } catch (e: Exception) {
                 if (!startGeneration.isCurrent(startGenerationAtEntry)) {
                     closeService()
@@ -377,6 +377,8 @@ private fun recordPlatformFact(event: String, value: Any?) {
                     activeApplyRequestId = null
                 }
             }
+            ActiveCoreRuntime.recordApplyOutcome(content, outcomeDocument)
+            val outcome = JSONObject(outcomeDocument)
 
             if (!startGeneration.isCurrent(startGenerationAtEntry)) {
                 // A stop arrived while the bridge was preparing/starting. The request was
@@ -482,13 +484,11 @@ private fun recordPlatformFact(event: String, value: Any?) {
         )
         val requestId = UUID.randomUUID().toString()
         activeApplyRequestId = requestId
-        val outcome = try {
-            JSONObject(
-                commandServer.applyServiceChangeReportWithRequest(
-                    requestId,
-                    content,
-                    overrides,
-                ),
+        val outcomeDocument = try {
+            commandServer.applyServiceChangeReportWithRequest(
+                requestId,
+                content,
+                overrides,
             )
         } catch (e: Exception) {
             stopAndAlert(Alert.CreateService, rootPreparationErrorText(e.message))
@@ -498,6 +498,8 @@ private fun recordPlatformFact(event: String, value: Any?) {
                 activeApplyRequestId = null
             }
         }
+        ActiveCoreRuntime.recordApplyOutcome(content, outcomeDocument)
+        val outcome = JSONObject(outcomeDocument)
         val ok = outcome.optBoolean("ok", false)
         if (!ok) {
             val report = outcome.optJSONObject("report")
@@ -572,6 +574,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
             DefaultNetworkMonitor.stop()
             closeService()
             commandServer.use { it.goClose() }
+            ActiveCoreRuntime.detachCommandServer(commandServer)
             discardPowerReportDraft()
             PowerReportManager.refresh()
             Settings.startedByUser = false
@@ -584,6 +587,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
     }
 
     private fun closeService() {
+        ActiveCoreRuntime.clearAppliedProfile()
         // Before the CommandServer: PlatformEvents.Close is idempotent, makes every later fact a
         // no-op and waits for a target call already in flight, so no late trim can reach a service
         // that is being closed. Every teardown path goes through here.
@@ -609,6 +613,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
         if (::commandServer.isInitialized) {
             closeService()
             commandServer.use { it.goClose() }
+            ActiveCoreRuntime.detachCommandServer(commandServer)
         }
         withContext(Dispatchers.Main) {
             if (receiverRegistered) {
@@ -666,6 +671,9 @@ private fun recordPlatformFact(event: String, value: Any?) {
         // handler). Close before the scope is cancelled so an in-flight fact can settle.
         if (::platformEvents.isInitialized) {
             platformEvents.goClose()
+        }
+        if (::commandServer.isInitialized) {
+            ActiveCoreRuntime.detachCommandServer(commandServer)
         }
         idleModeScope.cancel()
         binder.close()

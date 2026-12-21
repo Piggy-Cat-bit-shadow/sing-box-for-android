@@ -93,6 +93,7 @@ fun ServiceSettingsScreen(
     val scope = rememberCoroutineScope()
     var isBatteryOptimizationIgnored by remember { mutableStateOf(false) }
     var allowBypass by remember { mutableStateOf(Settings.allowBypass) }
+    var subscriptionDirectFallback by remember { mutableStateOf(Settings.subscriptionDirectFallback) }
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
     val requestBatteryOptimizationLauncher =
         rememberLauncherForActivityResult(
@@ -273,6 +274,57 @@ fun ServiceSettingsScreen(
                                 withContext(Dispatchers.Main) {
                                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                 }
+                            }
+                        },
+                    )
+                },
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+                colors =
+                ListItemDefaults.colors(
+                    containerColor = Color.Transparent,
+                ),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = stringResource(R.string.subscription_update),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
+        )
+
+        Card(
+            modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
+        ) {
+            ListItem(
+                headlineContent = {
+                    Text(
+                        stringResource(R.string.subscription_direct_fallback),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        stringResource(R.string.subscription_direct_fallback_description),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = subscriptionDirectFallback,
+                        onCheckedChange = { checked ->
+                            subscriptionDirectFallback = checked
+                            scope.launch(Dispatchers.IO) {
+                                Settings.subscriptionDirectFallback = checked
                             }
                         },
                     )

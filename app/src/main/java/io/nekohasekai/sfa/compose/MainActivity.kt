@@ -999,6 +999,15 @@ class MainActivity :
                         }
                     }
 
+                    is UiEvent.Notice -> {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                message = event.message,
+                                duration = androidx.compose.material3.SnackbarDuration.Long,
+                            )
+                        }
+                    }
+
                     is UiEvent.ProfileUpdateReported -> {
                         val lines = ProfileApply.describe(this@MainActivity, event.report)
                         if (lines.isNotEmpty()) {

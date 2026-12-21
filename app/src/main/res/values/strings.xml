@@ -788,4 +788,7 @@
     <string name="report_origin_local">Local</string>
     <string name="remote_servers">Servers</string>
     <string name="url_test_timeout">timeout</string>
+    <string name="subscription_update">Subscription update</string>
+    <string name="subscription_direct_fallback">Allow direct fallback</string>
+    <string name="subscription_direct_fallback_description">If the active core HTTP/Mixed proxy path fails, try one direct download. When off, a failed proxy path is reported and no direct request is made.</string>
 </resources>

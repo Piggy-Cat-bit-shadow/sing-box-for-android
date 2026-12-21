@@ -13,9 +13,11 @@ import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
+import io.nekohasekai.sfa.compose.base.GlobalEventBus
+import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.utils.AtomicConfigFile
-import io.nekohasekai.sfa.utils.HTTPClient
 import io.nekohasekai.sfa.utils.ProfileApply
+import io.nekohasekai.sfa.utils.SubscriptionFetcher
 import java.io.File
 import java.util.Date
 import java.util.concurrent.TimeUnit
@@ -73,7 +75,16 @@ class UpdateProfileWork {
                     continue
                 }
                 try {
-                    val content = HTTPClient().use { it.getString(profile.typed.remoteURL, HTTPClient.SUBSCRIPTION_USER_AGENT) }
+                    val fetched =
+                        SubscriptionFetcher.fetch(
+                            profile.typed.remoteURL,
+                            allowDirectFallback = Settings.subscriptionDirectFallback,
+                        )
+                    fetched.notice?.let {
+                        Log.w(TAG, "update profile ${profile.name}: $it (route=${fetched.routeLabel})")
+                        GlobalEventBus.tryEmit(UiEvent.Notice(it))
+                    }
+                    val content = fetched.content
                     checkConfig(content)
                     val file = File(profile.typed.path)
                     if (profile.id == selectedProfile) {
