@@ -33,7 +33,11 @@ object ActiveCoreRuntime {
         val instanceId: String,
         val activeRevision: String,
         val content: String,
-    )
+    ) {
+        /** The content carries the profile's inbound users: never let data-class toString print it. */
+        override fun toString(): String =
+            "AppliedProfile(instanceId=$instanceId, activeRevision=$activeRevision, content=<redacted ${content.length} chars>)"
+    }
 
     fun attachCommandServer(server: CommandServer) {
         synchronized(access) { commandServer = server }
@@ -211,7 +215,9 @@ object SubscriptionInboundParser {
             val httpVersions =
                 if (type == "mixed") {
                     listOf(1, 2)
-                } else if (versions == null) {
+                } else if (versions == null || versions.isEmpty()) {
+                    // sing-box HTTPInboundOptions.Versions(): len(version)==0 -> default [1,2].
+                    // An explicit "version": [] is therefore the same as an absent field.
                     listOf(1, 2)
                 } else {
                     versions.sorted()

@@ -1180,6 +1180,149 @@ class SubscriptionFetcherTest {
         assertTrue(selection is RuntimeInboundSelector.Selection.Unavailable)
         assertTrue((selection as RuntimeInboundSelector.Selection.Unavailable).reason.contains("dynamic-port"))
     }
+
+    // ---------------------------------------------------------------- fix2 polish (E1 + nits)
+
+    @Test
+    fun httpsConnectGenerationChangeWithNewPasswordRetriesTheNewGeneration() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                val keystore = javaClass.getResourceAsStream("/sa-test-tls.p12") ?: error("sa-test-tls.p12 missing")
+                TlsRecordingServer(keystore).use { tls ->
+                    TestHttpProxy("alice", "old-pass").use { proxy ->
+                        val gen1 =
+                            snapshot(proxy.port, listOf(user("alice", "old-pass")), instanceId = "gen-1", activeRevision = "rev-1")
+                        val gen2 =
+                            snapshot(proxy.port, listOf(user("alice", "new-pass")), instanceId = "gen-2", activeRevision = "rev-2")
+                        val state = java.util.concurrent.atomic.AtomicReference(gen1)
+                        val firstRequest = java.util.concurrent.atomic.AtomicBoolean(true)
+                        proxy.beforeAuth = {
+                            if (firstRequest.compareAndSet(true, false)) {
+                                // The generation switches after the initial snapshot was read but
+                                // BEFORE the HTTPS CONNECT is authorized (CONNECT precedes the
+                                // network interceptor, so this path cannot rely on that check).
+                                state.set(gen2)
+                                proxy.expectedPassword = "new-pass"
+                            }
+                        }
+                        val result =
+                            SubscriptionFetcher.fetch(
+                                "https://127.0.0.1:${tls.port}/connect-gen",
+                                snapshot = { state.get() },
+                                allowDirectFallback = true,
+                                clientConfig = { builder ->
+                                    builder.sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
+                                },
+                            )
+                        assertEquals("TLS-OK", result.content)
+                        assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                        assertEquals(0, direct.requests.get())
+                        assertEquals(1, proxy.authenticated.get())
+                        assertEquals(1, tls.requests.get())
+                        assertTrue(tls.headers.single().filterKeys { it == "proxy-authorization" }.isEmpty())
+                        // OkHttp sends proxy credentials preemptively on CONNECT, so the first
+                        // CONNECT carried the (now stale) old-generation credential and got one
+                        // 407; the generation re-check then retried with the new credential.
+                        assertEquals(1, proxy.rejected407.get())
+                        assertTrue(
+                            proxy.proxyAuthorizationValues.any {
+                                it == "Basic " + java.util.Base64.getEncoder().encodeToString("alice:old-pass".toByteArray())
+                            },
+                        )
+                        assertTrue(
+                            proxy.proxyAuthorizationValues.any {
+                                it == "Basic " + java.util.Base64.getEncoder().encodeToString("alice:new-pass".toByteArray())
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun httpsConnectWrongPasswordWithUnchangedGenerationRemainsTerminal() =
+        runBlocking {
+            val keystore = javaClass.getResourceAsStream("/sa-test-tls.p12") ?: error("sa-test-tls.p12 missing")
+            TlsRecordingServer(keystore).use { tls ->
+                TestHttpProxy("alice", "s3cret").use { proxy ->
+                    val snap = snapshot(proxy.port, listOf(user("alice", "wrong-password")))
+                    val error =
+                        failure(
+                            "https://127.0.0.1:${tls.port}/wrong-connect",
+                            { snap },
+                            allowDirectFallback = true,
+                        )
+                    assertEquals(SubscriptionFetcher.FailureKind.PROXY_AUTH, error.kind)
+                    assertTrue(error.message!!.contains("407"))
+                    // No fallback request reached the TLS origin directly.
+                    assertEquals(0, tls.requests.get())
+                }
+            }
+        }
+
+    @Test
+    fun anyFailureKindRechecksTheGenerationAndRetriesOnceOnANewGeneration() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy("alice", "s3cret", status = 404, body = "missing").use { proxy ->
+                    val gen1 = snapshot(proxy.port, listOf(user()), instanceId = "gen-1", activeRevision = "rev-1")
+                    val gen2 = snapshot(proxy.port, listOf(user()), instanceId = "gen-2", activeRevision = "rev-2")
+                    val state = java.util.concurrent.atomic.AtomicReference(gen1)
+                    proxy.onRequest = {
+                        if (proxy.authenticated.get() == 1) state.set(gen2)
+                    }
+                    val error = failure(direct.url, { state.get() }, allowDirectFallback = true)
+                    // TARGET_HTTP is terminal, but the generation had changed after the first
+                    // response: it was retried once against gen2 (second 404, same generation now).
+                    assertEquals(SubscriptionFetcher.FailureKind.TARGET_HTTP, error.kind)
+                    assertEquals(2, proxy.requests.get())
+                    assertEquals(0, direct.requests.get())
+                }
+            }
+        }
+
+    @Test
+    fun appliedProfileToStringRedactsTheContentWithCredentials() {
+        val profile =
+            ActiveCoreRuntime.AppliedProfile(
+                "i-1",
+                "rev-1",
+                """{"inbounds":[{"type":"mixed","users":[{"username":"alice","password":"super-secret"}]}]}""",
+            )
+        val text = profile.toString()
+        assertTrue(text.contains("AppliedProfile"))
+        assertTrue(text.contains("i-1"))
+        assertTrue(!text.contains("super-secret"))
+        assertTrue(!text.contains("users"))
+    }
+
+    @Test
+    fun emptyVersionListMeansTheKernelDefaultHttp11LikeAnAbsentField() {
+        val explicitEmpty =
+            SubscriptionInboundParser.inboundsFromContent(
+                """{"inbounds":[{"type":"http","tag":"empty","listen":"127.0.0.1","listen_port":7890,"version":[]}]}""",
+            )!!
+        assertEquals(listOf(1, 2), explicitEmpty.single().httpVersions)
+        assertTrue(
+            RuntimeInboundSelector.select(snapshotWith(explicitEmpty)) is RuntimeInboundSelector.Selection.Selected,
+        )
+        val absent =
+            SubscriptionInboundParser.inboundsFromContent(
+                """{"inbounds":[{"type":"http","tag":"absent","listen":"127.0.0.1","listen_port":7890}]}""",
+            )!!
+        assertEquals(listOf(1, 2), absent.single().httpVersions)
+        val one =
+            SubscriptionInboundParser.inboundsFromContent(
+                """{"inbounds":[{"type":"http","tag":"v1","listen":"127.0.0.1","listen_port":7890,"version":[1]}]}""",
+            )!!
+        assertEquals(listOf(1), one.single().httpVersions)
+        assertTrue(RuntimeInboundSelector.select(snapshotWith(one)) is RuntimeInboundSelector.Selection.Selected)
+        val two =
+            SubscriptionInboundParser.inboundsFromContent(
+                """{"inbounds":[{"type":"http","tag":"v2","listen":"127.0.0.1","listen_port":7890,"version":[2]}]}""",
+            )!!
+        assertTrue(RuntimeInboundSelector.select(snapshotWith(two)) is RuntimeInboundSelector.Selection.Unavailable)
+    }
 }
 
 /** Reflection fakes for AppRuntimeProxySource.resolve: public classes/methods like CommandServer. */
