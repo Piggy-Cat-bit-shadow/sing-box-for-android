@@ -31,6 +31,23 @@ class InstallCallbackPolicyTest {
     }
 
     @Test
+    fun aMissingStatusExtraIsUnknownNotAFailure() {
+        val outcome = InstallCallbackPolicy.classify(null, null)
+        assertTrue(outcome is InstallCallbackPolicy.Outcome.Unknown)
+        assertTrue((outcome as InstallCallbackPolicy.Outcome.Unknown).reason.contains("EXTRA_STATUS"))
+        assertTrue(InstallCallbackPolicy.classify(null, "stale text") is InstallCallbackPolicy.Outcome.Unknown)
+    }
+
+    @Test
+    fun pendingUserActionStaysDistinctFromUnknownAndFailure() {
+        assertEquals(
+            InstallCallbackPolicy.Outcome.PendingUserAction,
+            InstallCallbackPolicy.classify(InstallCallbackPolicy.STATUS_PENDING_USER_ACTION, null),
+        )
+        assertTrue(InstallCallbackPolicy.classify(InstallCallbackPolicy.STATUS_PENDING_USER_ACTION, "msg") is InstallCallbackPolicy.Outcome.PendingUserAction)
+    }
+
+    @Test
     fun failuresKeepThePlatformMessageOrCarryTheStatusCode() {
         assertEquals(
             InstallCallbackPolicy.Outcome.Failed("signature mismatch"),

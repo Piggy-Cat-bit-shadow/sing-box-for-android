@@ -127,16 +127,41 @@ object PrivilegedServiceUtils {
             // Unknown (not a known failure): the install may still complete later.
             val waiter = PrivilegedInstallResultWaiter(INSTALL_RESULT_TIMEOUT_SECONDS * 1000L)
             val intentSender = createIntentSender { intent ->
-                waiter.onCallback(
-                    intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE),
-                    intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
-                )
+                // Never default a missing EXTRA_STATUS to STATUS_FAILURE: a receipt without a
+                // status cannot prove a final failure and must be Unknown.
+                val status = if (intent.hasExtra(PackageInstaller.EXTRA_STATUS)) {
+                    intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                } else {
+                    null
+                }
+                waiter.onCallback(status, intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
             }
 
             session.commit(intentSender)
             committed = true
 
-            PrivilegedInstallResultPolicy.exceptionFor(waiter.awaitOutcome())?.let { throw it }
+            when (val outcome = waiter.awaitOutcome()) {
+                PrivilegedInstallOutcome.PendingUserAction -> {
+                    // The privileged service has no confirmation UI. The committed session is
+                    // still waiting for the user, so a plain Failed would leave it alive and let a
+                    // new attempt coexist with it. Really abandon it and confirm termination.
+                    var abandonError: String? = null
+                    try {
+                        packageInstaller.abandonSession(sessionId)
+                    } catch (e: Throwable) {
+                        abandonError = e.message ?: e.toString()
+                    }
+                    val stillExists: Boolean? = if (abandonError == null) {
+                        runCatching { packageInstaller.getSessionInfo(sessionId) != null }.getOrNull()
+                    } else {
+                        null
+                    }
+                    // Ordinary IOException only when abandon returned AND lookup proves the session
+                    // is gone; any throw/unconfirmed lookup is Unknown (Recovering, journal kept).
+                    throw PrivilegedPendingAbandonPolicy.exceptionFor(sessionId, abandonError, stillExists)
+                }
+                else -> PrivilegedInstallResultPolicy.exceptionFor(outcome)?.let { throw it }
+            }
         } catch (e: Throwable) {
             if (!committed) {
                 runCatching { packageInstaller.abandonSession(sessionId) }

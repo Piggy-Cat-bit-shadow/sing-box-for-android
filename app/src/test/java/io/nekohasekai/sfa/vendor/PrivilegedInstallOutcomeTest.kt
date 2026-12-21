@@ -175,17 +175,98 @@ class PrivilegedInstallOutcomeTest {
     }
 
     @Test
-    fun d_pendingUserActionFromPrivilegedServiceKeepsPreviousExplicitFailureBehavior() {
+    fun d_pendingUserActionIsDistinctAndConfirmedAbandonAllowsRetryableFailure() {
         val waiter = PrivilegedInstallResultWaiter(timeoutMillis = 1_000)
         waiter.onCallback(InstallCallbackPolicy.STATUS_PENDING_USER_ACTION, null)
         val outcome = waiter.awaitOutcome()
-        assertTrue(outcome is PrivilegedInstallOutcome.ExplicitFailure)
-        assertEquals(InstallCallbackPolicy.STATUS_PENDING_USER_ACTION, (outcome as PrivilegedInstallOutcome.ExplicitFailure).status)
-        val ex = PrivilegedInstallResultPolicy.exceptionFor(outcome)
+        assertEquals(PrivilegedInstallOutcome.PendingUserAction, outcome)
+
+        // abandonSession returned and getSessionInfo(sessionId) == null (session gone):
+        // ordinary retryable failure, with a clear message.
+        val ex = PrivilegedPendingAbandonPolicy.exceptionFor(
+            sessionId = 77,
+            abandonError = null,
+            sessionStillExists = false,
+        )
         assertTrue(ex is IOException)
         assertFalse(ex is InstallOutcomeUnknownException)
-        assertTrue(ex!!.message.orEmpty().contains("requires user confirmation"))
-        assertFalse(PrivilegedInstallResultPolicy.mapClientFailure(IllegalStateException(ex.message, ex)) is InstallResultUnknownException)
+        assertTrue(ex.message.orEmpty().contains("requires user confirmation"))
+        assertTrue(ex.message.orEmpty().contains("abandoned"))
+        assertTrue(ex.message.orEmpty().contains("77"))
+        val clientMapped = PrivilegedInstallResultPolicy.mapClientFailure(IllegalStateException(ex.message, ex))
+        assertFalse(clientMapped is InstallResultUnknownException)
+
+        // Flow semantics after a confirmed abandoned pending session: ordinary Failed clears the
+        // journal and a new claim can retry.
+        val op = claim()
+        assertTrue(UpdateState.updateInstallStatus(op, UpdateState.InstallStatus.Committing))
+        assertTrue(UpdateState.markCommitStarted(op))
+        assertEquals(InstallJournalPhase.PRIVILEGED_STARTED, journalRecord()!!.phase)
+        assertTrue(UpdateState.updateInstallStatus(op, UpdateState.InstallStatus.Failed(ex.message ?: "pending abandoned")))
+        assertTrue(UpdateState.installStatus.value is UpdateState.InstallStatus.Failed)
+        assertNull(journalRecord())
+        UpdateState.resetInstallStatus()
+        val op2 = claim()
+        assertNotEquals(op, op2)
+    }
+
+    @Test
+    fun d2_pendingUserActionAbandonThrowOrUnconfirmedLookupIsUnknownRecovery() {
+        val failureModes = listOf(
+            Triple(77, "SecurityException: abandon denied", null),
+            Triple(77, null, true),
+            Triple(77, null, null),
+        )
+        for ((sessionId, abandonError, stillExists) in failureModes) {
+            val ex = PrivilegedPendingAbandonPolicy.exceptionFor(sessionId, abandonError, stillExists)
+            assertTrue("expected Unknown for abandonError=$abandonError stillExists=$stillExists", ex is InstallOutcomeUnknownException)
+            val wire = IllegalStateException(ex.message, ex)
+            val mapped = PrivilegedInstallResultPolicy.mapClientFailure(wire)
+            assertTrue(mapped is InstallResultUnknownException)
+        }
+
+        // Exercise one failure through the recovery contract: journal kept, blocked until ack.
+        val ex = PrivilegedPendingAbandonPolicy.exceptionFor(88, null, true)
+        val op = claim()
+        assertTrue(UpdateState.updateInstallStatus(op, UpdateState.InstallStatus.Committing))
+        assertTrue(UpdateState.markCommitStarted(op))
+        assertTrue(UpdateState.markResultUnknown(op, ex.message ?: "pending abandon unconfirmed"))
+        val recovering = UpdateState.installStatus.value
+        assertTrue(recovering is UpdateState.InstallStatus.Recovering)
+        val recovery = (recovering as UpdateState.InstallStatus.Recovering).recovery
+        assertTrue(recovery is InstallRecovery.UnknownResult)
+        assertEquals(op, recovery.operationId)
+        assertEquals(InstallJournalPhase.UNKNOWN_RESULT, journalRecord()!!.phase)
+        assertTrue(
+            UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.MANUAL)
+                is UpdateState.InstallClaim.BlockedByRecovery,
+        )
+        assertTrue(UpdateState.acknowledgeUnknownResult())
+        val op2 = claim()
+        assertNotEquals(op, op2)
+    }
+
+    @Test
+    fun d3_missingStatusExtraInCallbackIsUnknownNotExplicitFailure() {
+        val waiter = PrivilegedInstallResultWaiter(timeoutMillis = 1_000)
+        // No EXTRA_STATUS: hasExtra == false -> waiter gets null; must never default to FAILURE.
+        waiter.onCallback(null, null)
+        val outcome = waiter.awaitOutcome()
+        assertTrue(outcome is PrivilegedInstallOutcome.Unknown)
+        assertTrue((outcome as PrivilegedInstallOutcome.Unknown).reason.contains("EXTRA_STATUS"))
+        val ex = PrivilegedInstallResultPolicy.exceptionFor(outcome)
+        assertTrue(ex is InstallOutcomeUnknownException)
+        val mapped = PrivilegedInstallResultPolicy.mapClientFailure(IllegalStateException(ex!!.message, ex))
+        assertTrue(mapped is InstallResultUnknownException)
+
+        // The shared callback classifier has the same rule.
+        val classified = InstallCallbackPolicy.classify(null, null)
+        assertTrue(classified is InstallCallbackPolicy.Outcome.Unknown)
+        // ...while PendingUserAction stays distinct.
+        assertEquals(
+            InstallCallbackPolicy.Outcome.PendingUserAction,
+            InstallCallbackPolicy.classify(InstallCallbackPolicy.STATUS_PENDING_USER_ACTION, null),
+        )
     }
 
     @Test

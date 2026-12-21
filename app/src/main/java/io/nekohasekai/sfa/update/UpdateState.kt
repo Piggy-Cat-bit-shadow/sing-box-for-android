@@ -250,6 +250,12 @@ object UpdateState {
             return false
         }
         val previous = installStatus.value
+        if (isTerminal(previous)) {
+            // Terminal is sticky: a duplicate or late callback (success/failure/aborted/pending)
+            // must never rewrite the confirmed outcome or re-run journal/pending cleanup.
+            warn("Ignoring $status for $operationId: terminal $previous is already settled")
+            return false
+        }
         if (status == InstallStatus.Cancelled && !previous.canCancel && !systemCallback) {
             // Installing/Submitted mean a commit may already be running; a *client* Cancel must
             // stay refused. Only an authoritative system callback (or markResultUnknown) applies.
@@ -394,6 +400,10 @@ object UpdateState {
     @Synchronized
     fun markResultUnknown(operationId: String, reason: String): Boolean {
         if (!isCurrentOperation(operationId)) return false
+        if (isTerminal(installStatus.value)) {
+            warn("Ignoring unknown result for $operationId: terminal ${installStatus.value} is already settled")
+            return false
+        }
         val info = activeInfo ?: return false
         val sessionId = journal().read()?.sessionId
         runCatching {

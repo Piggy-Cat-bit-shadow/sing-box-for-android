@@ -464,6 +464,62 @@ class InstallOwnershipTest {
     }
 
     @Test
+    fun terminalOutcomeIsStickyAndDuplicateOrLateCallbacksCannotRewriteIt() {
+        // success -> later failure/aborted/pending must be ignored.
+        val op1 = (claim() as UpdateState.InstallClaim.Claimed).operationId
+        assertTrue(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Committing))
+        assertTrue(UpdateState.recordSessionPrepared(op1, 701))
+        assertTrue(UpdateState.commitIfCurrent(op1, 701) {})
+        assertTrue(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Success))
+        assertEquals(UpdateState.InstallStatus.Success, status())
+        assertFalse(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Failed("late failure")))
+        assertFalse(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Cancelled))
+        assertFalse(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Failed("late internal")))
+        assertFalse(UpdateState.setPendingUserAction(op1, 701, null))
+        assertFalse(UpdateState.markResultUnknown(op1, "late unknown"))
+        assertEquals(UpdateState.InstallStatus.Success, status())
+        assertNull(journalRecord())
+        assertNull(UpdateState.pendingUserAction.value)
+
+        // After reset + new claim, old op ids are stale and cannot touch the new operation.
+        UpdateState.resetInstallStatus()
+        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        assertNotEquals(op1, op2)
+        assertFalse(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Cancelled))
+        assertEquals(UpdateState.InstallStatus.Downloading, status())
+        assertEquals(op2, UpdateState.activeOperationId.value)
+
+        // pending -> terminal cancel, then repeated aborted/success/failure are all ignored.
+        UpdateState.resetForTests(journalFile)
+        val op3 = (claim() as UpdateState.InstallClaim.Claimed).operationId
+        UpdateState.updateInstallStatus(op3, UpdateState.InstallStatus.Committing)
+        UpdateState.recordSessionPrepared(op3, 702)
+        assertTrue(UpdateState.commitIfCurrent(op3, 702) {})
+        assertTrue(UpdateState.setPendingUserAction(op3, 702, null))
+        assertTrue(UpdateState.applySystemCallbackOutcome(op3, UpdateState.InstallStatus.Cancelled))
+        assertEquals(UpdateState.InstallStatus.Cancelled, status())
+        assertNull(journalRecord())
+        assertNull(UpdateState.pendingUserAction.value)
+        assertFalse(UpdateState.applySystemCallbackOutcome(op3, UpdateState.InstallStatus.Cancelled))
+        assertFalse(UpdateState.applySystemCallbackOutcome(op3, UpdateState.InstallStatus.Success))
+        assertFalse(UpdateState.applySystemCallbackOutcome(op3, UpdateState.InstallStatus.Failed("late")))
+        assertEquals(UpdateState.InstallStatus.Cancelled, status())
+        assertNull(journalRecord())
+        assertNull(UpdateState.pendingUserAction.value)
+
+        // Failed -> Cancelled/Success must not rewrite the settled failure.
+        UpdateState.resetForTests(journalFile)
+        val op4 = (claim() as UpdateState.InstallClaim.Claimed).operationId
+        UpdateState.updateInstallStatus(op4, UpdateState.InstallStatus.Committing)
+        UpdateState.recordSessionPrepared(op4, 703)
+        assertTrue(UpdateState.commitIfCurrent(op4, 703) {})
+        assertTrue(UpdateState.applySystemCallbackOutcome(op4, UpdateState.InstallStatus.Failed("signature")))
+        assertFalse(UpdateState.applySystemCallbackOutcome(op4, UpdateState.InstallStatus.Cancelled))
+        assertFalse(UpdateState.applySystemCallbackOutcome(op4, UpdateState.InstallStatus.Success))
+        assertEquals(UpdateState.InstallStatus.Failed("signature"), status())
+    }
+
+    @Test
     fun corruptJournalIsTreatedAsUnknownRecoveryNotAsNoRecord() {
         for (bad in listOf("", "{broken", "{}", "{\"operationId\":\"\"}")) {
             journalFile.writeText(bad)
