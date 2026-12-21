@@ -20,115 +20,137 @@ class InstallMethodUnavailableException(message: String) : IllegalStateException
 
 sealed interface InstallSubmission {
     data class Submitted(
-        val operationId: Long,
+        val operationId: String,
         val method: InstallMethod,
         val apkFile: File,
     ) : InstallSubmission
 
-    data class AlreadyInProgress(val operationId: Long) : InstallSubmission
+    data class AlreadyInProgress(val operationId: String) : InstallSubmission
+
+    data class BlockedByRecovery(val recovery: io.nekohasekai.sfa.update.InstallRecovery) : InstallSubmission
 }
 
 /**
  * One update install path for the manual entry points and the background worker.
  *
+ * Claim: [UpdateState.claimInstallOperation] does the eligibility check and the id assignment in one
+ * synchronized step. Manual Update and Worker racing each other therefore yield exactly one
+ * `Claimed`; the other gets AlreadyInProgress/BlockedByRecovery. A committed system session stays
+ * owned until its receiver reports a terminal result or the user explicitly cancels/abandons it.
+ *
  * Stages: Downloading -> Verifying -> Committing -> (async) PendingUserAction / Success / Failed /
- * Cancelled. Authorization and real availability of the selected backend are checked before any
- * download. The operation id is checked at every asynchronous boundary so a late download callback
- * or PackageInstaller broadcast from an older attempt cannot overwrite the current state.
+ * Cancelled; Root/Shizuku switch to Installing; PackageInstaller switches to Submitted at commit.
  */
 object UpdateInstallFlow {
     private const val TAG = "UpdateInstallFlow"
 
-    suspend fun downloadAndInstall(context: Context, info: UpdateInfo): InstallSubmission =
-        withContext(Dispatchers.IO) {
-            val currentId = UpdateState.activeOperationId.value
-            val currentStatus = UpdateState.installStatus.value
-            if (currentId != 0L &&
-                UpdateState.isCurrentOperation(currentId) &&
-                UpdateState.activeOperationAsset.value == UpdateApkCache.cacheKey(info) &&
-                UpdateState.isOperationBlockingRetry(currentStatus)
-            ) {
-                Log.d(TAG, "Install operation $currentId is already in progress for ${info.versionName}")
-                return@withContext InstallSubmission.AlreadyInProgress(currentId)
+    suspend fun downloadAndInstall(
+        context: Context,
+        info: UpdateInfo,
+        origin: UpdateState.InstallOrigin = UpdateState.InstallOrigin.MANUAL,
+    ): InstallSubmission = withContext(Dispatchers.IO) {
+        val claim = UpdateState.claimInstallOperation(info, origin)
+        val operationId = when (claim) {
+            is UpdateState.InstallClaim.AlreadyInProgress -> {
+                Log.d(TAG, "Install operation ${claim.operationId} already in progress for ${info.versionName} (${claim.status})")
+                return@withContext InstallSubmission.AlreadyInProgress(claim.operationId)
             }
-
-            val operationId = UpdateState.beginInstallOperation(info)
-            try {
-                val method = ApkInstaller.getConfiguredMethod()
-                val silentEnabled = Settings.silentInstallEnabled
-                Log.i(
-                    TAG,
-                    "op=$operationId start version=${info.versionName} (${info.versionCode}) method=$method silent=$silentEnabled",
-                )
-                if (info.versionCode <= BuildConfig.VERSION_CODE) {
-                    throw IOException(
-                        "Offered update ${info.versionCode} is not newer than installed ${BuildConfig.VERSION_CODE}",
-                    )
-                }
-
-                // 1. Authorization and real availability of exactly the selected backend.
-                // A missing unknown-sources grant has its own recoverable state: the dialog offers
-                // the system settings entry and resumes after the grant is re-verified.
-                if (method == InstallMethod.PACKAGE_INSTALLER &&
-                    !SystemPackageInstaller.canRequestPackageInstalls(context)
-                ) {
-                    throw InstallPermissionRequiredException("Install permission not granted")
-                }
-                ApkInstaller.unavailableReason(context, method)?.let { reason ->
-                    Log.w(TAG, "op=$operationId method $method unavailable: $reason")
-                    throw InstallMethodUnavailableException(reason)
-                }
-
-                // 2. Verified cache or fresh download + archive verification.
-                val apkFile = obtainApk(context, info, operationId)
-                if (!UpdateState.isCurrentOperation(operationId)) {
-                    throw CancellationException("Install operation $operationId was cancelled or replaced")
-                }
-
-                // 3. Commit only after the archive itself has been verified.
-                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Committing)
-                Log.i(TAG, "op=$operationId committing with $method")
-                ApkInstaller.install(
-                    context = context,
-                    apkFile = apkFile,
-                    method = method,
-                    operationId = operationId,
-                    silentInstallEnabled = silentEnabled,
-                )
-
-                when (method) {
-                    InstallMethod.ROOT, InstallMethod.SHIZUKU -> {
-                        // Both backends return only after their server observed the session result.
-                        UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Success)
-                    }
-                    InstallMethod.PACKAGE_INSTALLER -> {
-                        // Do not turn commit success into "installed": the platform reports the real
-                        // result asynchronously to InstallResultReceiver (and installing this app's
-                        // own package may replace the process before a callback is delivered).
-                        Log.d(TAG, "op=$operationId PackageInstaller session committed; awaiting system callback")
-                    }
-                }
-                InstallSubmission.Submitted(operationId, method, apkFile)
-            } catch (e: CancellationException) {
-                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Cancelled)
-                throw e
-            } catch (e: Exception) {
-                val status = when (e) {
-                    is InstallPermissionRequiredException -> UpdateState.InstallStatus.AwaitingPermission
-                    else -> UpdateState.InstallStatus.Failed(
-                        e.message?.takeIf { it.isNotBlank() } ?: e.toString(),
-                    )
-                }
-                UpdateState.updateInstallStatus(operationId, status)
-                Log.e(TAG, "op=$operationId failed: ${e.message}", e)
-                throw e
-            } finally {
-                // An older operation must never clear the progress of a newer one.
-                UpdateState.clearDownloadProgressIfCurrent(operationId)
+            is UpdateState.InstallClaim.BlockedByRecovery -> {
+                Log.w(TAG, "Install claim blocked by previous unfinished install: ${claim.recovery::class.simpleName}")
+                return@withContext InstallSubmission.BlockedByRecovery(claim.recovery)
             }
+            is UpdateState.InstallClaim.Claimed -> claim.operationId
         }
 
-    private suspend fun obtainApk(context: Context, info: UpdateInfo, operationId: Long): File {
+        try {
+            val method = ApkInstaller.getConfiguredMethod()
+            val silentEnabled = Settings.silentInstallEnabled
+            Log.i(
+                TAG,
+                "op=$operationId ($origin) start version=${info.versionName} (${info.versionCode}) method=$method silent=$silentEnabled",
+            )
+            if (info.versionCode <= BuildConfig.VERSION_CODE) {
+                throw IOException(
+                    "Offered update ${info.versionCode} is not newer than installed ${BuildConfig.VERSION_CODE}",
+                )
+            }
+
+            // 1. Authorization and real availability of exactly the selected backend.
+            // A missing unknown-sources grant has its own recoverable state: the dialog offers
+            // the system settings entry and resumes after the grant is re-verified.
+            if (method == InstallMethod.PACKAGE_INSTALLER &&
+                !SystemPackageInstaller.canRequestPackageInstalls(context)
+            ) {
+                throw InstallPermissionRequiredException("Install permission not granted")
+            }
+            ApkInstaller.unavailableReason(context, method)?.let { reason ->
+                Log.w(TAG, "op=$operationId method $method unavailable: $reason")
+                throw InstallMethodUnavailableException(reason)
+            }
+
+            // 2. Verified cache or fresh download + archive verification.
+            val apkFile = obtainApk(context, info, operationId)
+            if (!UpdateState.isCurrentOperation(operationId)) {
+                throw CancellationException("Install operation $operationId was cancelled or replaced")
+            }
+
+            // 3. Commit only after the archive itself has been verified.
+            UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Committing)
+            Log.i(TAG, "op=$operationId committing with $method")
+            ApkInstaller.install(
+                context = context,
+                apkFile = apkFile,
+                method = method,
+                operationId = operationId,
+                silentInstallEnabled = silentEnabled,
+            )
+
+            when (method) {
+                InstallMethod.ROOT, InstallMethod.SHIZUKU -> {
+                    // Both backends return only after their server observed the session result.
+                    UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Success)
+                }
+                InstallMethod.PACKAGE_INSTALLER -> {
+                    // Do not turn commit success into "installed": the platform reports the real
+                    // result asynchronously to InstallResultReceiver (and installing this app's
+                    // own package may replace the process before a callback is delivered).
+                    Log.d(TAG, "op=$operationId PackageInstaller session committed; awaiting system callback")
+                }
+            }
+            InstallSubmission.Submitted(operationId, method, apkFile)
+        } catch (e: InstallResultUnknownException) {
+            // The blocking privileged call was started and its outcome is unknown. Never retry
+            // automatically; persist UNKNOWN_RESULT and let the user acknowledge recovery.
+            UpdateState.markResultUnknown(operationId, e.message ?: "privileged install result unknown")
+            Log.w(TAG, "op=$operationId result unknown: ${e.message}", e)
+            throw e
+        } catch (e: CancellationException) {
+            val currentStatus = UpdateState.installStatus.value
+            if (UpdateState.isCurrentOperation(operationId) && currentStatus == UpdateState.InstallStatus.Installing) {
+                // The privileged commit already started; a client cancellation must not be shown
+                // as a definite cancellation. Surface unknown result.
+                UpdateState.markResultUnknown(operationId, "cancelled while privileged install call was running")
+            } else {
+                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Cancelled)
+            }
+            throw e
+        } catch (e: Exception) {
+            val status = when (e) {
+                is InstallPermissionRequiredException -> UpdateState.InstallStatus.AwaitingPermission
+                else -> UpdateState.InstallStatus.Failed(
+                    e.message?.takeIf { it.isNotBlank() } ?: e.toString(),
+                )
+            }
+            UpdateState.updateInstallStatus(operationId, status)
+            Log.e(TAG, "op=$operationId failed: ${e.message}", e)
+            throw e
+        } finally {
+            // An older operation must never clear the progress of a newer one.
+            UpdateState.clearDownloadProgressIfCurrent(operationId)
+        }
+    }
+
+    private suspend fun obtainApk(context: Context, info: UpdateInfo, operationId: String): File {
         fun ensureCurrent() {
             if (!UpdateState.isCurrentOperation(operationId)) {
                 throw CancellationException("Install operation $operationId was cancelled or replaced")

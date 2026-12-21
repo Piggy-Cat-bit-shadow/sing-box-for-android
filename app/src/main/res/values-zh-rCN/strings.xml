@@ -289,6 +289,10 @@
     <string name="update_install_committing">正在提交安装…</string>
     <string name="update_install_installing">正在安装更新…</string>
     <string name="update_install_submitted">等待系统完成安装…</string>
+    <string name="update_install_recovery_pending">上次更新仍在系统安装器中待确认。请先取消未完成的系统安装会话，再重新检查更新。</string>
+    <string name="update_install_recovery_abandon">取消未完成的安装</string>
+    <string name="update_install_recovery_unknown">上次特权安装提交后进程中断，结果未知，可能仍在进行。请先确认已安装版本后再重试。</string>
+    <string name="update_install_recovery_ack">知道了</string>
     <string name="update_install_awaiting_permission">请允许 JiejieBox 安装未知应用，然后返回此处继续更新。</string>
     <string name="update_install_pending_user_action">系统需要你确认才能安装此更新。</string>
     <string name="update_install_success">更新安装完成</string>

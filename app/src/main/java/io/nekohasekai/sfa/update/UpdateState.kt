@@ -1,14 +1,28 @@
 package io.nekohasekai.sfa.update
 
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.mutableStateOf
+import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.database.Settings
 import java.io.File
 
 object UpdateState {
     private const val TAG = "UpdateState"
+
+    /** Test hook: lets plain JVM tests silence android.util.Log (whose stub throws). */
+    @Volatile
+    internal var logSink: ((String) -> Unit)? = null
+
+    private fun log(message: String) {
+        logSink?.invoke(message) ?: runCatching { Log.d(TAG, message) }
+    }
+
+    private fun warn(message: String) {
+        logSink?.invoke("W/$message") ?: runCatching { Log.w(TAG, message) }
+    }
 
     val hasUpdate = mutableStateOf(false)
     val updateInfo = mutableStateOf<UpdateInfo?>(null)
@@ -59,6 +73,11 @@ object UpdateState {
             override val canCancel = false
         }
 
+        /** A dead process left an unfinished system session / privileged result; user decides. */
+        data class Recovering(val recovery: InstallRecovery) : InstallStatus() {
+            override val canCancel = false
+        }
+
         data object Success : InstallStatus() {
             override val canCancel = false
         }
@@ -72,32 +91,95 @@ object UpdateState {
         }
     }
 
-    /** The system confirmation Intent is valid only for the operation id it was issued for. */
-    data class PendingConfirmation(val operationId: Long, val confirmIntent: Intent)
+    /** The system confirmation Intent is valid only for the operation/session it was issued for. */
+    data class PendingConfirmation(
+        val operationId: String,
+        val sessionId: Int,
+        val confirmIntent: Intent?,
+    )
+
+    enum class InstallOrigin { MANUAL, WORKER }
+
+    /** Result of the atomic admission decision. */
+    sealed interface InstallClaim {
+        data class Claimed(val operationId: String, val info: UpdateInfo) : InstallClaim
+        data class AlreadyInProgress(val operationId: String, val status: InstallStatus) : InstallClaim
+        data class BlockedByRecovery(val recovery: InstallRecovery) : InstallClaim
+    }
 
     val installStatus = mutableStateOf<InstallStatus>(InstallStatus.Idle)
     val pendingUserAction = mutableStateOf<PendingConfirmation?>(null)
-    val activeOperationId = mutableStateOf(0L)
+    val activeOperationId = mutableStateOf("")
     val activeOperationAsset = mutableStateOf<String?>(null)
-    private val operationGate = InstallOperationGate()
+    private var activeInfo: UpdateInfo? = null
+    private var identityFactory = OperationIdentityFactory()
 
-    /** Starts a new attempt and makes every callback carrying an older id stale. */
+    @Volatile
+    private var journalStore: InstallJournal? = null
+
+    /** Injectable system-session abandoner (JVM tests replace it). */
+    @Volatile
+    internal var sessionAbandoner: (Int) -> Boolean = { sessionId -> abandonSystemSession(sessionId) }
+
+    private fun journal(): InstallJournal =
+        journalStore ?: InstallJournal(File(Application.application.filesDir, InstallJournal.FILE_NAME))
+            .also { journalStore = it }
+
+    /** Test-only reset of in-memory ownership + an isolated journal file. */
+    internal fun resetForTests(journalFile: File? = null) {
+        synchronized(this) {
+            journalStore = journalFile?.let { InstallJournal(it) }
+            identityFactory = OperationIdentityFactory()
+            activeOperationId.value = ""
+            activeOperationAsset.value = null
+            activeInfo = null
+            pendingUserAction.value = null
+            installStatus.value = InstallStatus.Idle
+            isDownloading.value = false
+            downloadProgress.value = null
+            downloadError.value = null
+            sessionAbandoner = { true }
+        }
+    }
+
+    /**
+     * Atomically checks eligibility and claims the one install slot. Manual Update and the Worker
+     * both go through this single synchronized method:
+     *  - a live download/verify/commit/Installing/Submitted/PendingUserAction blocks a second claim;
+     *  - an unfinished persisted session from a dead process blocks until the user explicitly
+     *    abandons it (system session) or acknowledges the unknown privileged result;
+     *  - only then is a new process-unique id issued and all old ids become stale.
+     */
     @Synchronized
-    fun beginInstallOperation(info: UpdateInfo): Long {
-        val id = operationGate.begin()
+    fun claimInstallOperation(info: UpdateInfo, origin: InstallOrigin): InstallClaim {
+        val currentId = activeOperationId.value
+        if (currentId.isNotEmpty() && isCurrentOperation(currentId)) {
+            val status = installStatus.value
+            if (isOperationBlockingRetry(status)) {
+                log("claim($origin) rejected: $currentId already in progress ($status)")
+                return InstallClaim.AlreadyInProgress(currentId, status)
+            }
+        }
+        recoverFromJournalLocked()?.let { recovery ->
+            log("claim($origin) blocked by previous install recovery: ${recovery::class.simpleName}")
+            return InstallClaim.BlockedByRecovery(recovery)
+        }
+
+        val id = identityFactory.next()
         activeOperationId.value = id
+        activeInfo = info
         activeOperationAsset.value = UpdateApkCache.cacheKey(info)
         pendingUserAction.value = null
         downloadProgress.value = null
         downloadError.value = null
         isDownloading.value = true
         installStatus.value = InstallStatus.Downloading
-        Log.d(TAG, "install operation $id started for ${info.versionName} (${info.versionCode})")
-        return id
+        log("install operation $id claimed by $origin for ${info.versionName} (${info.versionCode})")
+        return InstallClaim.Claimed(id, info)
     }
 
-    fun isCurrentOperation(operationId: Long): Boolean =
-        operationGate.isCurrent(operationId) && activeOperationId.value == operationId
+    fun isCurrentOperation(operationId: String): Boolean =
+        operationId.isNotEmpty() && activeOperationId.value == operationId
 
     /**
      * An id that is still waiting for a running download / commit / user confirmation blocks a
@@ -111,14 +193,30 @@ object UpdateState {
         InstallStatus.Installing,
         InstallStatus.Submitted,
         InstallStatus.PendingUserAction,
+        is InstallStatus.Recovering,
         -> true
         else -> false
     }
 
+    private fun isTerminal(status: InstallStatus): Boolean =
+        status is InstallStatus.Success || status is InstallStatus.Failed || status is InstallStatus.Cancelled
+
+    private fun clearJournalIfOwned(operationId: String) {
+        val record = journal().read() ?: return
+        if (record.operationId == operationId) journal().clear()
+    }
+
     @Synchronized
-    fun updateInstallStatus(operationId: Long, status: InstallStatus): Boolean {
+    fun updateInstallStatus(operationId: String, status: InstallStatus): Boolean {
         if (!isCurrentOperation(operationId)) {
-            Log.w(TAG, "Ignoring stale install status $status for operation $operationId")
+            warn("Ignoring stale install status $status for operation $operationId")
+            return false
+        }
+        val previous = installStatus.value
+        if (status == InstallStatus.Cancelled && !previous.canCancel) {
+            // Installing/Submitted mean a commit may already be running; only the explicit
+            // timed-out/cancelled-after-commit path (markResultUnknown) may leave them.
+            warn("Refusing to turn irreversible $previous into Cancelled for $operationId")
             return false
         }
         installStatus.value = status
@@ -127,87 +225,295 @@ object UpdateState {
             isDownloading.value = false
             downloadProgress.value = null
         }
-        Log.d(TAG, "install operation $operationId -> $status")
+        if (isTerminal(status)) {
+            clearJournalIfOwned(operationId)
+            activeInfo = null
+        }
+        log("install operation $operationId -> $status")
         return true
     }
 
     @Synchronized
-    fun setPendingUserAction(operationId: Long, confirmIntent: Intent?): Boolean {
+    fun setPendingUserAction(operationId: String, sessionId: Int, confirmIntent: Intent?): Boolean {
         if (!isCurrentOperation(operationId)) return false
-        pendingUserAction.value = confirmIntent?.let { PendingConfirmation(operationId, it) }
+        if (installStatus.value != InstallStatus.Submitted && installStatus.value != InstallStatus.Committing) {
+            warn("Ignoring pending user action in state ${installStatus.value} for $operationId")
+            return false
+        }
+        pendingUserAction.value = PendingConfirmation(operationId, sessionId, confirmIntent)
         installStatus.value = InstallStatus.PendingUserAction
-        Log.d(TAG, "install operation $operationId awaits user confirmation")
+        val existing = journal().read()
+        if (existing != null && existing.operationId == operationId) {
+            journal().write(existing.copy(phase = InstallJournalPhase.PENDING_USER_ACTION, sessionId = sessionId))
+        } else {
+            val info = activeInfo ?: return false
+            journal().write(
+                InstallJournalRecord(
+                    operationId = operationId,
+                    versionCode = info.versionCode,
+                    versionName = info.versionName,
+                    assetKey = UpdateApkCache.cacheKey(info),
+                    phase = InstallJournalPhase.PENDING_USER_ACTION,
+                    sessionId = sessionId,
+                ),
+            )
+        }
+        log("install operation $operationId awaits user confirmation (session=$sessionId)")
         return true
     }
 
     @Synchronized
     fun failActiveOperation(message: String): Boolean {
         val id = activeOperationId.value
-        if (id == 0L) return false
+        if (id.isEmpty()) return false
         return updateInstallStatus(id, InstallStatus.Failed(message))
+    }
+
+    /** PackageInstaller session created: record its id before any bytes are written/committed. */
+    @Synchronized
+    fun recordSessionPrepared(operationId: String, sessionId: Int): Boolean {
+        if (!isCurrentOperation(operationId)) return false
+        if (installStatus.value != InstallStatus.Committing) return false
+        val info = activeInfo ?: return false
+        journal().write(
+            InstallJournalRecord(
+                operationId = operationId,
+                versionCode = info.versionCode,
+                versionName = info.versionName,
+                assetKey = UpdateApkCache.cacheKey(info),
+                phase = InstallJournalPhase.PREPARED,
+                sessionId = sessionId,
+            ),
+        )
+        log("install operation $operationId prepared PackageInstaller session $sessionId")
+        return true
     }
 
     /**
      * Root/Shizuku point of no return: called after every cancellable preparation step and right
-     * before the blocking privileged backend call. Refuses (false) when the attempt was cancelled
-     * or replaced; otherwise makes the state non-cancellable.
+     * before the blocking privileged backend call. Persists PRIVILEGED_STARTED so a process death
+     * surfaces an honest "unknown result" recovery instead of forgetting the attempt.
      */
     @Synchronized
-    fun markCommitStarted(operationId: Long): Boolean {
+    fun markCommitStarted(operationId: String): Boolean {
         if (!isCurrentOperation(operationId)) return false
         if (installStatus.value != InstallStatus.Committing) return false
+        val info = activeInfo ?: return false
+        journal().write(
+            InstallJournalRecord(
+                operationId = operationId,
+                versionCode = info.versionCode,
+                versionName = info.versionName,
+                assetKey = UpdateApkCache.cacheKey(info),
+                phase = InstallJournalPhase.PRIVILEGED_STARTED,
+            ),
+        )
         installStatus.value = InstallStatus.Installing
         isDownloading.value = false
         downloadProgress.value = null
-        Log.d(TAG, "install operation $operationId -> Installing (commit started, irreversible)")
+        log("install operation $operationId -> Installing (privileged commit started, irreversible)")
         return true
     }
 
     /**
      * PackageInstaller commit decision, atomic with [cancelActiveInstall]: either Cancel wins and
-     * the block is not run (false -> abandon the session), or the state becomes Submitted before
-     * session.commit() and Cancel becomes impossible (canCancel == false).
+     * the block is not run (false -> abandon the session), or the state becomes Submitted (journal
+     * COMMITTED with sessionId) before session.commit() and Cancel becomes impossible.
      */
     @Synchronized
-    fun commitIfCurrent(operationId: Long, commit: () -> Unit): Boolean {
+    fun commitIfCurrent(operationId: String, sessionId: Int, commit: () -> Unit): Boolean {
         if (!isCurrentOperation(operationId)) return false
         if (installStatus.value != InstallStatus.Committing) return false
+        val info = activeInfo ?: return false
+        journal().write(
+            InstallJournalRecord(
+                operationId = operationId,
+                versionCode = info.versionCode,
+                versionName = info.versionName,
+                assetKey = UpdateApkCache.cacheKey(info),
+                phase = InstallJournalPhase.COMMITTED,
+                sessionId = sessionId,
+            ),
+        )
         installStatus.value = InstallStatus.Submitted
         isDownloading.value = false
         downloadProgress.value = null
-        Log.d(TAG, "install operation $operationId -> Submitted (system session commit starts)")
+        log("install operation $operationId -> Submitted (system session commit starts, session=$sessionId)")
         commit()
         return true
+    }
+
+    /**
+     * A blocking privileged call timed out / was interrupted after it started: the result is
+     * unknown. Do not show Failed/Cancelled and do not allow an automatic retry; persist
+     * UNKNOWN_RESULT and surface an explicit recovery dialog until the user acknowledges it.
+     */
+    @Synchronized
+    fun markResultUnknown(operationId: String, reason: String): Boolean {
+        if (!isCurrentOperation(operationId)) return false
+        val info = activeInfo ?: return false
+        val sessionId = journal().read()?.sessionId
+        runCatching {
+            journal().write(
+                InstallJournalRecord(
+                    operationId = operationId,
+                    versionCode = info.versionCode,
+                    versionName = info.versionName,
+                    assetKey = UpdateApkCache.cacheKey(info),
+                    phase = InstallJournalPhase.UNKNOWN_RESULT,
+                    sessionId = sessionId,
+                ),
+            )
+        }.onFailure { warn("Unable to persist UNKNOWN_RESULT journal for $operationId: $it") }
+        activeOperationId.value = ""
+        activeOperationAsset.value = null
+        activeInfo = null
+        pendingUserAction.value = null
+        isDownloading.value = false
+        downloadProgress.value = null
+        installStatus.value = InstallStatus.Recovering(
+            InstallRecovery.UnknownResult(operationId, info.versionCode, info.versionName),
+        )
+        log("install operation $operationId -> Recovering UnknownResult: $reason")
+        return true
+    }
+
+    /**
+     * Reads a persisted record from a previous process. A target version already installed clears
+     * the record; otherwise a still-possible system session / unknown privileged result becomes
+     * `Recovering` and blocks new claims until the user explicitly resolves it.
+     */
+    @Synchronized
+    fun recoverFromJournal(): InstallRecovery? = recoverFromJournalLocked()
+
+    private fun recoverFromJournalLocked(): InstallRecovery? {
+        val record = journal().read() ?: return null
+        val recovery = InstallJournalPolicy.recoveryFor(record, BuildConfig.VERSION_CODE)
+        if (recovery == null) {
+            journal().clear()
+            log("Clearing journal for ${record.operationId}: target ${record.versionCode} already installed")
+            return null
+        }
+        val currentId = activeOperationId.value
+        if (currentId.isNotEmpty() && isCurrentOperation(currentId) && isOperationBlockingRetry(installStatus.value)) {
+            return recovery
+        }
+        activeOperationId.value = ""
+        activeOperationAsset.value = null
+        activeInfo = null
+        pendingUserAction.value = null
+        isDownloading.value = false
+        downloadProgress.value = null
+        installStatus.value = InstallStatus.Recovering(recovery)
+        log("Recovered unfinished install ${record.operationId} (${record.phase}) as ${recovery::class.simpleName}")
+        return recovery
+    }
+
+    /** Explicit user action: truly abandon the persisted PackageInstaller session, then clear. */
+    @Synchronized
+    fun resolveRecoveryByAbandon(): Boolean {
+        val recovery = (installStatus.value as? InstallStatus.Recovering)?.recovery ?: return false
+        if (recovery !is InstallRecovery.PendingSystemSession) return false
+        if (!sessionAbandoner(recovery.sessionId)) {
+            warn("Unable to abandon pending system session ${recovery.sessionId}; recovery state kept")
+            return false
+        }
+        journal().clear()
+        pendingUserAction.value = null
+        activeOperationId.value = ""
+        activeOperationAsset.value = null
+        activeInfo = null
+        installStatus.value = InstallStatus.Idle
+        log("Abandoned recovered system session ${recovery.sessionId}; recovery cleared")
+        return true
+    }
+
+    /** Explicit user acknowledgement of an unknown privileged result (never auto-retried). */
+    @Synchronized
+    fun acknowledgeUnknownResult(): Boolean {
+        val recovery = (installStatus.value as? InstallStatus.Recovering)?.recovery ?: return false
+        if (recovery !is InstallRecovery.UnknownResult) return false
+        journal().clear()
+        pendingUserAction.value = null
+        activeOperationId.value = ""
+        activeOperationAsset.value = null
+        activeInfo = null
+        installStatus.value = InstallStatus.Idle
+        log("Unknown privileged result ${recovery.operationId} acknowledged by user; journal cleared")
+        return true
+    }
+
+    private fun abandonSystemSession(sessionId: Int): Boolean = try {
+        val installer = Application.application.packageManager.packageInstaller
+        try {
+            installer.abandonSession(sessionId)
+            true
+        } catch (e: Exception) {
+            // If the session is already gone there is nothing to abandon. Query defensively on API 29+.
+            val stillExists = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { installer.getSessionInfo(sessionId) }.getOrNull() != null
+            } else {
+                true
+            }
+            if (stillExists) {
+                warn("abandonSession($sessionId) failed: $e")
+                false
+            } else {
+                true
+            }
+        }
+    } catch (t: Throwable) {
+        warn("abandonSession($sessionId) failed: $t")
+        false
     }
 
     @Synchronized
     fun cancelActiveInstall(): Boolean {
         val id = activeOperationId.value
-        if (id == 0L) return false
+        if (id.isEmpty()) return false
         val status = installStatus.value
         if (!status.canCancel) {
-            Log.d(TAG, "install operation $id cannot be cancelled in state $status")
+            log("install operation $id cannot be cancelled in state $status")
             return false
         }
-        operationGate.invalidate()
-        activeOperationId.value = 0L
+        if (status == InstallStatus.PendingUserAction) {
+            val pending = pendingUserAction.value
+            if (pending == null || pending.operationId != id) {
+                warn("Cannot cancel pending operation $id: confirmation/session identity missing")
+                return false
+            }
+            // The system session was already committed: cancelling the client alone would lie.
+            // Abandon the real PackageInstaller session first; only then clear the client state.
+            if (!sessionAbandoner(pending.sessionId)) {
+                warn("Cannot cancel pending operation $id: abandonSession(${pending.sessionId}) failed")
+                return false
+            }
+        }
+        clearJournalIfOwned(id)
+        activeOperationId.value = ""
         activeOperationAsset.value = null
+        activeInfo = null
         pendingUserAction.value = null
         isDownloading.value = false
         downloadProgress.value = null
         downloadError.value = null
         installStatus.value = InstallStatus.Cancelled
-        Log.d(TAG, "install operation $id cancelled by user")
+        log("install operation $id cancelled by user")
         return true
     }
 
     /** Leaves a terminal state (success / failure / cancel) and makes late callbacks stale. */
     @Synchronized
     fun resetInstallStatus() {
-        if (installStatus.value is InstallStatus.Idle) return
-        operationGate.invalidate()
-        activeOperationId.value = 0L
+        val status = installStatus.value
+        if (status is InstallStatus.Idle) return
+        if (!isTerminal(status)) {
+            warn("Refusing to reset non-terminal install state $status")
+            return
+        }
+        activeOperationId.value = ""
         activeOperationAsset.value = null
+        activeInfo = null
         pendingUserAction.value = null
         isDownloading.value = false
         downloadProgress.value = null
@@ -217,10 +523,21 @@ object UpdateState {
 
     /** Only the operation that still owns the state may clear shared download progress. */
     @Synchronized
-    fun clearDownloadProgressIfCurrent(operationId: Long) {
+    fun clearDownloadProgressIfCurrent(operationId: String) {
         if (!isCurrentOperation(operationId)) return
         isDownloading.value = false
         downloadProgress.value = null
+    }
+
+    /**
+     * Atomically runs [publish] only while [operationId] is still current. Used for publishing a
+     * downloaded artifact: a cancelled/superseded operation cannot publish after Cancel wins.
+     */
+    @Synchronized
+    fun publishIfCurrent(operationId: String, publish: () -> Unit): Boolean {
+        if (!isCurrentOperation(operationId)) return false
+        publish()
+        return true
     }
 
     @Synchronized
@@ -238,7 +555,7 @@ object UpdateState {
                     UpdateApkCache.assetAbi(info.downloadUrl),
                 )
             if (!stillMatches) {
-                Log.d(TAG, "Cached APK does not belong to the offered update; dropping cache pointer")
+                log("Cached APK does not belong to the offered update; dropping cache pointer")
                 invalidateCachedApk()
             }
         }
@@ -246,16 +563,25 @@ object UpdateState {
 
     @Synchronized
     fun clear() {
-        operationGate.invalidate()
-        activeOperationId.value = 0L
-        activeOperationAsset.value = null
-        pendingUserAction.value = null
+        val status = installStatus.value
+        val keepInstall = status is InstallStatus.Installing ||
+            status is InstallStatus.Submitted ||
+            status is InstallStatus.Recovering ||
+            status is InstallStatus.PendingUserAction
+        if (!keepInstall) {
+            val activeId = activeOperationId.value
+            if (activeId.isNotEmpty()) clearJournalIfOwned(activeId)
+            activeOperationId.value = ""
+            activeOperationAsset.value = null
+            activeInfo = null
+            pendingUserAction.value = null
+            isDownloading.value = false
+            downloadProgress.value = null
+            downloadError.value = null
+            installStatus.value = InstallStatus.Idle
+        }
         hasUpdate.value = false
         updateInfo.value = null
-        isDownloading.value = false
-        downloadProgress.value = null
-        downloadError.value = null
-        installStatus.value = InstallStatus.Idle
         cachedApkFile.value = null
         clearCache()
     }
@@ -268,6 +594,9 @@ object UpdateState {
     }
 
     fun loadFromCache() {
+        // A record left by a dead process is surfaced explicitly, never silently dropped.
+        recoverFromJournal()
+
         val json = Settings.cachedUpdateInfo
         if (json.isBlank()) return
 
@@ -290,9 +619,9 @@ object UpdateState {
             // before any reuse or commit.
             if (UpdateApkCache.matchesMetadata(apkFile, info, BuildConfig.APPLICATION_ID, expectedAbi)) {
                 cachedApkFile.value = apkFile
-                Log.d(TAG, "Cached APK metadata matches ${info.versionName} (digest verified before use)")
+                log("Cached APK metadata matches ${info.versionName} (digest verified before use)")
             } else {
-                Log.w(TAG, "Ignoring cached APK that does not belong to ${info.versionName} (${info.versionCode})")
+                warn("Ignoring cached APK that does not belong to ${info.versionName} (${info.versionCode})")
                 Settings.cachedApkPath = ""
             }
         }

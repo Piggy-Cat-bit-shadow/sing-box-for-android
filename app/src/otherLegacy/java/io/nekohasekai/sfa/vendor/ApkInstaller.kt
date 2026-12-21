@@ -26,7 +26,7 @@ object ApkInstaller {
         context: Context,
         apkFile: File,
         method: InstallMethod = getConfiguredMethod(),
-        operationId: Long = UpdateState.activeOperationId.value,
+        operationId: String = UpdateState.activeOperationId.value,
         silentInstallEnabled: Boolean,
     ) {
         if (!UpdateState.isCurrentOperation(operationId)) {
