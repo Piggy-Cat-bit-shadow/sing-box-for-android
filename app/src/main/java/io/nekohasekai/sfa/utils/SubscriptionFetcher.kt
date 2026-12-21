@@ -367,12 +367,12 @@ object SubscriptionFetcher {
                             route = endpoint.label,
                         )
                     } catch (failure: SubscriptionFetchException) {
-                        if (!failure.fallbackAllowed) {
-                            // 407 / CONNECT rejection / target HTTP error / TLS verification / body
-                            // read failure / runtime schema failure: terminal answers, not a broken
-                            // proxy path. A retry without the subscription proxy would hide them.
-                            throw failure
-                        }
+                        // Check for a generation switch after ANY failure, not only retryable
+                        // ones. HTTPS CONNECT happens before the network interceptor, so an old
+                        // credential can be rejected with 407 just because the running generation
+                        // changed between the snapshot and the CONNECT. Re-read the runtime state:
+                        // same generation -> fall through to the failure-kind rules below; changed
+                        // -> retry ONCE against the new generation (never a fallback request).
                         val after = loadSnapshot(snapshot)
                         if (!generation.sameGeneration(after)) {
                             // The old generation's inbound is gone (switch in progress). Retry once
@@ -388,6 +388,12 @@ object SubscriptionFetcher {
                                 proxyFailure = failure.message,
                                 cause = failure,
                             )
+                        }
+                        if (!failure.fallbackAllowed) {
+                            // 407 / CONNECT rejection / target HTTP error / TLS verification / body
+                            // read failure / runtime schema failure: terminal answers, not a broken
+                            // proxy path. A retry without the subscription proxy would hide them.
+                            throw failure
                         }
                         if (allowDirectFallback) {
                             return withoutProxyAfterFailure(

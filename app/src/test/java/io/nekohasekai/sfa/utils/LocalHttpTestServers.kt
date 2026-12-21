@@ -219,6 +219,9 @@ class TestHttpProxy(
     /** Invoked after a request was authenticated, before its response is written. */
     @Volatile var onRequest: (() -> Unit)? = null
 
+    /** Invoked after the request headers were read, BEFORE the Proxy-Authorization check. */
+    @Volatile var beforeAuth: (() -> Unit)? = null
+
     /** Non-200 values make CONNECT fail with that HTTP status (explicit proxy rejection). */
     @Volatile var connectStatus: Int = 200
 
@@ -289,6 +292,7 @@ class TestHttpProxy(
             methods += method
             targets += target
             headers["user-agent"]?.let { userAgents += it }
+            beforeAuth?.invoke()
             val auth = headers["proxy-authorization"]
             if (auth != null) proxyAuthorizationValues += auth
 
