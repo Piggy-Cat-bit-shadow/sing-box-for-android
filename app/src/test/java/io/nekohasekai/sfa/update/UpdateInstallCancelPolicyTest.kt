@@ -25,6 +25,9 @@ class UpdateInstallCancelPolicyTest {
         UpdateState.InstallStatus.Success,
         UpdateState.InstallStatus.Failed("boom"),
         UpdateState.InstallStatus.Cancelled,
+        UpdateState.InstallStatus.Recovering(
+            io.nekohasekai.sfa.update.InstallRecovery.UnknownResult("op", 755, "0.1.67"),
+        ),
     )
 
     @Test

@@ -42,7 +42,7 @@ object ApkInstaller {
         context: Context,
         apkFile: File,
         method: InstallMethod = getConfiguredMethod(),
-        operationId: Long = UpdateState.activeOperationId.value,
+        operationId: String = UpdateState.activeOperationId.value,
         silentInstallEnabled: Boolean,
     ) {
         stopServiceIfRunning()
@@ -66,7 +66,7 @@ object ApkInstaller {
         }
     }
 
-    private fun markCommitStarted(operationId: Long) {
+    private fun markCommitStarted(operationId: String) {
         if (!UpdateState.isCurrentOperation(operationId) || !UpdateState.markCommitStarted(operationId)) {
             throw CancellationException("Install operation $operationId is no longer current")
         }

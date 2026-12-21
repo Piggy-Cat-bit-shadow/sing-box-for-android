@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.topjohnwu.superuser.Shell
@@ -15,10 +16,8 @@ import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.bg.BinderSessionEpoch
 import io.nekohasekai.sfa.bg.IRootService
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +45,10 @@ object RootInstaller {
     // transferring the APK before the commit.
     private const val INSTALL_TIMEOUT_MS = 75_000L
 
+    // Runs the synchronous Binder transaction on a worker; a timed-out/cancelled caller recovers
+    // on time and a late result is discarded by its token (see BoundedBinderInvoker).
+    private val binderInvoker = BoundedBinderInvoker(INSTALL_TIMEOUT_MS)
+
     suspend fun install(apkFile: File) {
         // libsu reports null (unknown) on a rooted cold process: only explicit false is a denial.
         // null/true proceed to the bounded bind below, whose explicit root shell check decides.
@@ -55,17 +58,26 @@ object RootInstaller {
         withContext(Dispatchers.IO) {
             bindRootService().use { handle ->
                 ParcelFileDescriptor.open(apkFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    val userId = android.os.Process.myUserHandle().hashCode()
                     try {
-                        withTimeout(INSTALL_TIMEOUT_MS) {
-                            handle.service.installPackage(
-                                pfd,
-                                apkFile.length(),
-                                android.os.Process.myUserHandle().hashCode(),
-                            )
+                        binderInvoker.invoke {
+                            try {
+                                handle.service.installPackage(pfd, apkFile.length(), userId)
+                            } catch (e: RemoteException) {
+                                // The transaction failed after it was sent: the server may or may
+                                // not have committed the session. Never report this as a clean
+                                // failure or auto-retry it.
+                                throw InstallResultUnknownException(
+                                    "Root install result unknown: binder transaction failed (${e.message})",
+                                    e,
+                                )
+                            }
                         }
-                    } catch (e: TimeoutCancellationException) {
-                        throw IOException("Root install timed out waiting for package manager", e)
+                    } catch (e: InstallResultUnknownException) {
+                        throw e
                     }
+                    // IOException / server RuntimeExceptions are explicit results from
+                    // PrivilegedServiceUtils (latch expiry, status failure) -> known failure.
                 }
             }
         }

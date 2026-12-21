@@ -14,6 +14,7 @@ class InstallResultReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_INSTALL_COMPLETE = "io.nekohasekai.sfa.INSTALL_COMPLETE"
         const val EXTRA_OPERATION_ID = "io.nekohasekai.sfa.extra.INSTALL_OPERATION_ID"
+        const val EXTRA_SESSION_ID = "io.nekohasekai.sfa.extra.INSTALL_SESSION_ID"
         private const val TAG = "InstallResultReceiver"
 
         /**
@@ -34,11 +35,14 @@ class InstallResultReceiver : BroadcastReceiver() {
 
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-        val operationId = intent.getLongExtra(EXTRA_OPERATION_ID, 0L)
-        Log.d(TAG, "Install result: status=$status, message=$message, operationId=$operationId")
+        // Operation ids are process-unique strings (UUID epoch + local counter). A broadcast from
+        // a previous process, or with the legacy numeric extra, cannot collide with a new id.
+        val operationId = intent.getStringExtra(EXTRA_OPERATION_ID).orEmpty()
+        val sessionId = intent.getIntExtra(EXTRA_SESSION_ID, -1)
+        Log.d(TAG, "Install result: status=$status, message=$message, operationId=$operationId, sessionId=$sessionId")
 
         // A result for a cancelled/dismissed/superseded operation must not overwrite the current one.
-        if (!UpdateState.isCurrentOperation(operationId)) {
+        if (operationId.isEmpty() || !UpdateState.isCurrentOperation(operationId)) {
             Log.w(TAG, "Ignoring stale install result for operation $operationId")
             return
         }
@@ -51,15 +55,15 @@ class InstallResultReceiver : BroadcastReceiver() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_INTENT)
                 }
-                if (confirmIntent == null) {
-                    Log.e(TAG, "Missing package installer confirmation intent")
+                if (confirmIntent == null || sessionId < 0) {
+                    Log.e(TAG, "Missing package installer confirmation intent or session id (session=$sessionId)")
                     UpdateState.updateInstallStatus(
                         operationId,
-                        UpdateState.InstallStatus.Failed("Missing package installer confirmation intent"),
+                        UpdateState.InstallStatus.Failed("Missing package installer confirmation intent or session"),
                     )
                     return
                 }
-                UpdateState.setPendingUserAction(operationId, confirmIntent)
+                UpdateState.setPendingUserAction(operationId, sessionId, confirmIntent)
                 if (isAppInForeground()) {
                     val launch = Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     try {

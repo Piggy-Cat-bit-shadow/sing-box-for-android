@@ -70,8 +70,16 @@ fun UpdateInstallDialog() {
             Log.w("UpdateInstallDialog", "Ignoring Continue click without a current pending confirmation")
             return
         }
+        val confirmIntent = pending.confirmIntent
+        if (confirmIntent == null) {
+            UpdateState.updateInstallStatus(
+                pending.operationId,
+                UpdateState.InstallStatus.Failed("Missing package installer confirmation intent"),
+            )
+            return
+        }
         try {
-            context.startActivity(Intent(pending.confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) {
             UpdateState.updateInstallStatus(
                 pending.operationId,
@@ -176,6 +184,28 @@ fun UpdateInstallDialog() {
                 }
             },
         )
+        is UpdateState.InstallStatus.Recovering -> when (val recovery = current.recovery) {
+            is io.nekohasekai.sfa.update.InstallRecovery.PendingSystemSession -> AlertDialog(
+                onDismissRequest = {},
+                title = { Text(stringResource(R.string.update)) },
+                text = { Text(stringResource(R.string.update_install_recovery_pending)) },
+                confirmButton = {
+                    TextButton(onClick = { UpdateState.resolveRecoveryByAbandon() }) {
+                        Text(stringResource(R.string.update_install_recovery_abandon))
+                    }
+                },
+            )
+            is io.nekohasekai.sfa.update.InstallRecovery.UnknownResult -> AlertDialog(
+                onDismissRequest = {},
+                title = { Text(stringResource(R.string.update)) },
+                text = { Text(stringResource(R.string.update_install_recovery_unknown)) },
+                confirmButton = {
+                    TextButton(onClick = { UpdateState.acknowledgeUnknownResult() }) {
+                        Text(stringResource(R.string.update_install_recovery_ack))
+                    }
+                },
+            )
+        }
         UpdateState.InstallStatus.Success -> AlertDialog(
             onDismissRequest = { UpdateState.resetInstallStatus() },
             title = { Text(stringResource(R.string.update)) },

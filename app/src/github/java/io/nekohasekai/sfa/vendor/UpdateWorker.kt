@@ -86,10 +86,19 @@ class UpdateWorker(private val appContext: Context, params: WorkerParameters) : 
             // Same entry as the manual Update button: it checks authorization/availability of the
             // selected method, reuses only an identity-matching APK, verifies it, and commits with
             // an operation id. It never substitutes a different privileged backend.
-            val submission = UpdateInstallFlow.downloadAndInstall(appContext, updateInfo)
+            val submission = UpdateInstallFlow.downloadAndInstall(
+                appContext,
+                updateInfo,
+                UpdateState.InstallOrigin.WORKER,
+            )
             when (submission) {
                 is InstallSubmission.AlreadyInProgress -> {
                     Log.d(TAG, "Auto update skipped: operation ${submission.operationId} already in progress")
+                }
+                is InstallSubmission.BlockedByRecovery -> {
+                    // A previous unfinished system session / unknown privileged result owns the
+                    // slot until the user explicitly resolves it. Do not retry or replace it.
+                    Log.w(TAG, "Auto update blocked by unfinished install recovery (${submission.recovery::class.simpleName})")
                 }
                 is InstallSubmission.Submitted -> {
                     // PackageInstaller reports its outcome asynchronously. A commit is not an install:
@@ -104,6 +113,12 @@ class UpdateWorker(private val appContext: Context, params: WorkerParameters) : 
             Result.success()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: InstallResultUnknownException) {
+            // The call was committed and then timed out / lost its binder: result unknown. The flow
+            // already persisted the recovery state for the user; never auto-retry (which could
+            // double-install).
+            Log.w(TAG, "Auto update result unknown: ${e.message}", e)
+            Result.success()
         } catch (e: InstallPermissionRequiredException) {
             // The flow recorded AwaitingPermission; the user resumes from the UI. Do not retry in a
             // loop (which would keep re-posting the permission workflow).

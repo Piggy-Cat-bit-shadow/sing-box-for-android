@@ -188,22 +188,59 @@ class UpdateApkCacheTest {
     }
 
     @Test
-    fun eachOperationHasItsOwnPartialFileAndCleanupLeavesOtherFilesAlone() {
-        assertNotEquals(UpdateApkCache.partFileName(1), UpdateApkCache.partFileName(2))
-        val dir = UpdateApkCache.cacheDir(baseDir)
-        dir.mkdirs()
-        val first = File(dir, UpdateApkCache.partFileName(1)).apply { writeBytes(ByteArray(10)) }
-        val second = File(dir, UpdateApkCache.partFileName(2)).apply { writeBytes(ByteArray(12)) }
-        val legacy = File(dir, UpdateApkCache.PART_NAME).apply { writeBytes(ByteArray(8)) }
-        val user = File(dir, "user-data.bin").apply { writeText("keep me") }
+    fun eachOperationHasItsOwnPartialAndArtifactFilesAndCleanupLeavesOtherFilesAlone() {
+        val firstPart = UpdateApkCache.partFile(baseDir, "epoch-a-1")
+        val secondPart = UpdateApkCache.partFile(baseDir, "epoch-b-1")
+        val firstArtifact = UpdateApkCache.artifactFile(baseDir, "epoch-a-1")
+        val secondArtifact = UpdateApkCache.artifactFile(baseDir, "epoch-b-1")
+        assertNotEquals("same counter in two process epochs must not share a part", firstPart, secondPart)
+        assertNotEquals(firstArtifact, secondArtifact)
+        firstPart.parentFile.mkdirs()
+        firstPart.writeBytes(ByteArray(10))
+        secondPart.writeBytes(ByteArray(12))
+        val legacy = File(UpdateApkCache.cacheDir(baseDir), UpdateApkCache.PART_NAME).apply {
+            writeBytes(ByteArray(8))
+        }
+        val user = File(UpdateApkCache.artifactsDir(baseDir), "user-data.bin").apply { writeText("keep me") }
 
-        UpdateApkCache.deletePartials(dir)
+        UpdateApkCache.deletePartials(UpdateApkCache.cacheDir(baseDir))
 
-        assertFalse("old operation's part is removed", first.exists())
-        assertFalse(second.exists())
+        assertFalse("old operation's part is removed", firstPart.exists())
+        assertFalse(secondPart.exists())
         assertFalse(legacy.exists())
         assertTrue("unrelated user data is never touched", user.exists())
         assertEquals("keep me", user.readText())
+    }
+
+    @Test
+    fun publishedArtifactOfAnOldOperationIsNeverOverwrittenByTheNewOperation() {
+        val newInfo2 = newInfo.copy(versionCode = 755, versionName = "0.1.67")
+        val firstPart = UpdateApkCache.partFile(baseDir, "epoch-a-1").apply {
+            parentFile.mkdirs()
+            writeBytes(newBytes)
+        }
+        val firstArtifact = UpdateApkCache.artifactFile(baseDir, "epoch-a-1")
+        UpdateApkCache.writeCompleted(
+            firstPart,
+            firstArtifact,
+            UpdateApkCache.identityFor(newInfo, packageName, "arm64-v8a", 48L, UpdateApkCache.sha256(firstPart)),
+        )
+
+        val changed = newBytes.copyOf()
+        changed[0] = 0x33
+        val secondPart = UpdateApkCache.partFile(baseDir, "epoch-b-1").apply { writeBytes(changed) }
+        val secondArtifact = UpdateApkCache.artifactFile(baseDir, "epoch-b-1")
+        UpdateApkCache.writeCompleted(
+            secondPart,
+            secondArtifact,
+            UpdateApkCache.identityFor(newInfo2, packageName, "arm64-v8a", 48L, UpdateApkCache.sha256(secondPart)),
+        )
+
+        assertEquals("the old artifact bytes are untouched", 0x22.toByte(), firstArtifact.readBytes().first())
+        assertNotNull(validate(firstArtifact, newInfo))
+        assertNotNull(validate(secondArtifact, newInfo2))
+        assertNull(validate(firstArtifact, newInfo2))
+        assertNull(validate(secondArtifact, newInfo))
     }
 
     @Test

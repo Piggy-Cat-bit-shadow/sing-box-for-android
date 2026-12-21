@@ -21,21 +21,23 @@ class ApkDownloader : Closeable {
     }
 
     /**
-     * Downloads [info] to a `.part` file, checks the declared size, computes the SHA-256 identity and
-     * only then atomically moves it to `update.apk` with its identity sidecar. It deliberately does
-     * not register the file in [UpdateState.cachedApkFile]: the caller verifies the archive
-     * (package/version/signature/ABI) before making it reusable.
+     * Downloads [info] into this operation's own `.part` file and publishes it to this operation's
+     * own artifact path (never a shared `update.apk`). It deliberately does not register the file
+     * in [UpdateState.cachedApkFile]: the caller verifies the archive before reuse/commit.
+     *
+     * Old-operation safety: this function never deletes another operation's files. Publication
+     * happens inside [UpdateState.publishIfCurrent] (atomic with Cancel); even a worker that
+     * finishes late only ever writes its own unique path, which no new operation reads.
      */
-    suspend fun download(info: UpdateInfo, operationId: Long): File = withContext(Dispatchers.IO) {
-        val cacheDir = UpdateApkCache.cacheDir(Application.application.cacheDir)
-        if (!cacheDir.isDirectory && !cacheDir.mkdirs()) {
-            throw IOException("Unable to create update cache directory")
+    suspend fun download(info: UpdateInfo, operationId: String): File = withContext(Dispatchers.IO) {
+        val baseCacheDir = Application.application.cacheDir
+        val partFile = UpdateApkCache.partFile(baseCacheDir, operationId)
+        val artifactFile = UpdateApkCache.artifactFile(baseCacheDir, operationId)
+        val parent = partFile.parentFile
+        if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
+            throw IOException("Unable to create update artifact directory")
         }
-        UpdateApkCache.deletePartials(cacheDir)
-        // Per-operation part file: a cancelled old coroutine's catch/finally only ever deletes its
-        // own partial file and can never remove the new attempt's .part.
-        val partFile = File(cacheDir, UpdateApkCache.partFileName(operationId))
-        val apkFile = File(cacheDir, UpdateApkCache.FILE_NAME)
+        partFile.delete() // only this operation's own stale partial file
 
         try {
             checkNotNull(client.newRequest()).use { request ->
@@ -69,10 +71,16 @@ class ApkDownloader : Closeable {
                 length = length,
                 sha256 = UpdateApkCache.sha256(partFile),
             )
-            UpdateApkCache.writeCompleted(partFile, apkFile, identity)
-            apkFile
+            // Publish only if the same operation still owns the slot; Cancel wins atomically.
+            val published = UpdateState.publishIfCurrent(operationId) {
+                UpdateApkCache.writeCompleted(partFile, artifactFile, identity)
+            }
+            if (!published) {
+                throw CancellationException("Update download cancelled at publish time (operation $operationId)")
+            }
+            artifactFile
         } catch (e: Throwable) {
-            // Only our own partial download is removed; other cache files are left alone.
+            // Only this operation's own partial file is removed; other artifacts are left alone.
             partFile.delete()
             throw e
         }

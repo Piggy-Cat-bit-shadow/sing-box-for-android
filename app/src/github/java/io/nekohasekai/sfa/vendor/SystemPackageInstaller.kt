@@ -38,10 +38,10 @@ object SystemPackageInstaller {
     fun install(
         context: Context,
         apkFile: File,
-        operationId: Long,
+        operationId: String,
         silentInstallEnabled: Boolean,
     ) {
-        require(operationId != 0L) { "Installing requires an operation identity" }
+        require(operationId.isNotBlank()) { "Installing requires an operation identity" }
         if (!canRequestPackageInstalls(context)) {
             throw InstallPermissionRequiredException("Install permission not granted")
         }
@@ -80,6 +80,11 @@ object SystemPackageInstaller {
         val sessionId = installer.createSession(params)
         var committed = false
         try {
+            // Persist the real session id before writing/committing bytes: if this process dies,
+            // the next start can show the unfinished session and truly abandon it by id.
+            if (!UpdateState.recordSessionPrepared(operationId, sessionId)) {
+                throw CancellationException("Install operation $operationId is no longer current before session prep")
+            }
             installer.openSession(sessionId).use { session ->
                 session.openWrite("update.apk", 0, apkFile.length()).use { outputStream ->
                     FileInputStream(apkFile).use { inputStream ->
@@ -91,6 +96,7 @@ object SystemPackageInstaller {
                 val intent = Intent(context, InstallResultReceiver::class.java).apply {
                     action = InstallResultReceiver.ACTION_INSTALL_COMPLETE
                     putExtra(InstallResultReceiver.EXTRA_OPERATION_ID, operationId)
+                    putExtra(InstallResultReceiver.EXTRA_SESSION_ID, sessionId)
                 }
                 val pendingIntent = PendingIntent.getBroadcast(
                     context,
@@ -101,7 +107,7 @@ object SystemPackageInstaller {
                 // Atomically with Cancel: either the operation is still current and the state
                 // becomes non-cancellable Submitted BEFORE session.commit(), or Cancel won and
                 // the block is not run (the session is abandoned below).
-                val started = UpdateState.commitIfCurrent(operationId) {
+                val started = UpdateState.commitIfCurrent(operationId, sessionId) {
                     session.commit(pendingIntent.intentSender)
                 }
                 if (!started) {

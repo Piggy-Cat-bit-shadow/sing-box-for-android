@@ -296,6 +296,10 @@
     <string name="update_install_committing">Submitting installation…</string>
     <string name="update_install_installing">Installing update…</string>
     <string name="update_install_submitted">Waiting for the system installer…</string>
+    <string name="update_install_recovery_pending">A previous update is still pending in the system installer. Cancel that unfinished system install session before checking for updates again.</string>
+    <string name="update_install_recovery_abandon">Cancel unfinished install</string>
+    <string name="update_install_recovery_unknown">A previous privileged install was interrupted after it was submitted, so its result is unknown and it may still be running. Check the installed version before trying again.</string>
+    <string name="update_install_recovery_ack">Understood</string>
     <string name="update_install_awaiting_permission">Allow JiejieBox to install unknown apps, then return here to continue.</string>
     <string name="update_install_pending_user_action">The system needs your confirmation to install this update.</string>
     <string name="update_install_success">Update installed</string>
