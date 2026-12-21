@@ -1,0 +1,209 @@
+package io.nekohasekai.sfa.vendor
+
+import io.nekohasekai.sfa.update.InstallCallbackPolicy
+import io.nekohasekai.sfa.update.InstallJournal
+import io.nekohasekai.sfa.update.InstallJournalPhase
+import io.nekohasekai.sfa.update.InstallRecovery
+import io.nekohasekai.sfa.update.UpdateInfo
+import io.nekohasekai.sfa.update.UpdateState
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+
+/**
+ * Codex review-2 #1: every post-commit uncertainty from the privileged service (60s wait timeout,
+ * interrupted wait, transport failure) must be Unknown/Recovering, while an explicit final failure
+ * (status != success) and any pre-commit failure remain ordinary retryable Failed. Late callbacks
+ * after the timeout must be ignored and never trigger a second submit.
+ */
+class PrivilegedInstallOutcomeTest {
+    private lateinit var dir: File
+    private lateinit var journalFile: File
+    private val info755 = UpdateInfo(
+        versionCode = 755,
+        versionName = "0.1.67",
+        downloadUrl = "https://example.invalid/JiejieBox-0.1.67-arm64-v8a.apk",
+        releaseUrl = "https://example.invalid/r/755",
+        releaseNotes = null,
+        isPrerelease = false,
+        fileSize = 48L,
+    )
+
+    @Before
+    fun setUp() {
+        dir = Files.createTempDirectory("sfa-privileged-outcome-test").toFile()
+        journalFile = File(dir, "install-journal.json")
+        UpdateState.logSink = {}
+        UpdateState.resetForTests(journalFile)
+        UpdateState.sessionAbandoner = { true }
+    }
+
+    @After
+    fun tearDown() {
+        UpdateState.resetForTests(null)
+        UpdateState.logSink = null
+        dir.deleteRecursively()
+    }
+
+    private fun claim(): String =
+        (UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.MANUAL)
+            as UpdateState.InstallClaim.Claimed).operationId
+
+    private fun journalRecord(): io.nekohasekai.sfa.update.InstallJournalRecord? =
+        InstallJournal(journalFile).read()
+
+    @Test
+    fun a_postCommitTimeoutIsUnknownRecoveryLateSuccessIgnoredAndNeverAutoRetried() {
+        val waiter = PrivilegedInstallResultWaiter(timeoutMillis = 120)
+        val op = claim()
+        assertTrue(UpdateState.updateInstallStatus(op, UpdateState.InstallStatus.Committing))
+        assertTrue(UpdateState.markCommitStarted(op))
+        assertEquals(InstallJournalPhase.PRIVILEGED_STARTED, journalRecord()!!.phase)
+
+        // No package-manager callback during the wait (the 60s production timeout shortened here).
+        val outcome = waiter.awaitOutcome()
+        assertTrue(outcome is PrivilegedInstallOutcome.Unknown)
+        val serverException = PrivilegedInstallResultPolicy.exceptionFor(outcome)
+        assertTrue(serverException is InstallOutcomeUnknownException)
+
+        // Binder carries only IllegalStateException(message): the marker must survive readException.
+        val wireFailure = IllegalStateException(serverException!!.message, serverException)
+        val clientMapped = PrivilegedInstallResultPolicy.mapClientFailure(wireFailure)
+        assertTrue(clientMapped is InstallResultUnknownException)
+
+        // Client flow catch (InstallResultUnknownException) -> markResultUnknown.
+        assertTrue(UpdateState.markResultUnknown(op, clientMapped.message ?: "unknown"))
+        val recovering = UpdateState.installStatus.value
+        assertTrue(recovering is UpdateState.InstallStatus.Recovering)
+        val recovery = (recovering as UpdateState.InstallStatus.Recovering).recovery
+        assertTrue(recovery is InstallRecovery.UnknownResult)
+        assertEquals(op, recovery.operationId)
+        assertEquals(InstallJournalPhase.UNKNOWN_RESULT, journalRecord()!!.phase)
+        assertTrue(
+            UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.MANUAL)
+                is UpdateState.InstallClaim.BlockedByRecovery,
+        )
+        assertTrue(
+            UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.WORKER)
+                is UpdateState.InstallClaim.BlockedByRecovery,
+        )
+
+        // Success callback arrives only AFTER the waiter already timed out: ignored completely.
+        waiter.onCallback(InstallCallbackPolicy.STATUS_SUCCESS, null)
+        assertEquals(1, waiter.ignoredCallbackCount())
+        assertTrue(UpdateState.installStatus.value is UpdateState.InstallStatus.Recovering)
+        assertTrue(journalRecord()!!.phase == InstallJournalPhase.UNKNOWN_RESULT)
+        assertTrue(
+            "late success must not allow an automatic resubmit",
+            UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.WORKER)
+                is UpdateState.InstallClaim.BlockedByRecovery,
+        )
+        // The old op id cannot apply the late success either.
+        assertFalse(UpdateState.applySystemCallbackOutcome(op, UpdateState.InstallStatus.Success))
+        assertTrue(UpdateState.installStatus.value is UpdateState.InstallStatus.Recovering)
+
+        // Only explicit acknowledgement opens the slot, with a fresh operation id.
+        assertTrue(UpdateState.acknowledgeUnknownResult())
+        val op2 = claim()
+        assertNotEquals(op, op2)
+        assertEquals(UpdateState.InstallStatus.Downloading, UpdateState.installStatus.value)
+        assertFalse(UpdateState.applySystemCallbackOutcome(op, UpdateState.InstallStatus.Success))
+        assertEquals(UpdateState.InstallStatus.Downloading, UpdateState.installStatus.value)
+        assertEquals(op2, UpdateState.activeOperationId.value)
+    }
+
+    @Test
+    fun b_explicitServerFinalFailureIsAOrdinaryRetryableFailedState() {
+        val waiter = PrivilegedInstallResultWaiter(timeoutMillis = 1_000)
+        waiter.onCallback(InstallCallbackPolicy.STATUS_FAILURE, "INSTALL_FAILED_VERSION_DOWNGRADE")
+        val outcome = waiter.awaitOutcome()
+        assertTrue(outcome is PrivilegedInstallOutcome.ExplicitFailure)
+
+        val serverException = PrivilegedInstallResultPolicy.exceptionFor(outcome)
+        assertTrue(serverException is IOException)
+        assertFalse(serverException is InstallOutcomeUnknownException)
+        val mapped = PrivilegedInstallResultPolicy.mapClientFailure(
+            IllegalStateException(serverException!!.message, serverException),
+        )
+        assertFalse(mapped is InstallResultUnknownException)
+        assertTrue(mapped.message.orEmpty().contains("Installation failed"))
+
+        val op = claim()
+        assertTrue(UpdateState.updateInstallStatus(op, UpdateState.InstallStatus.Committing))
+        assertTrue(UpdateState.markCommitStarted(op))
+        assertEquals(InstallJournalPhase.PRIVILEGED_STARTED, journalRecord()!!.phase)
+        // Flow generic-failure path for an explicit final failure.
+        assertTrue(UpdateState.updateInstallStatus(op, UpdateState.InstallStatus.Failed(serverException.message ?: "failed")))
+        assertTrue(UpdateState.installStatus.value is UpdateState.InstallStatus.Failed)
+        assertNull("explicit final failure clears the unknown journal", journalRecord())
+        UpdateState.resetInstallStatus()
+        assertEquals(UpdateState.InstallStatus.Idle, UpdateState.installStatus.value)
+        val op2 = claim()
+        assertNotEquals(op, op2)
+        assertEquals(UpdateState.InstallStatus.Downloading, UpdateState.installStatus.value)
+    }
+
+    @Test
+    fun c_preCommitFailureStaysOrdinaryFailedAndAllowsRetry() {
+        val preCommitFailure = IOException("Installation failed before commit: copy/fsync failed")
+        val mapped = PrivilegedInstallResultPolicy.mapClientFailure(
+            IllegalStateException(preCommitFailure.message, preCommitFailure),
+        )
+        assertFalse(mapped is InstallResultUnknownException)
+        assertTrue(mapped.message.orEmpty().contains("before commit"))
+
+        val op = claim()
+        assertTrue(UpdateState.updateInstallStatus(op, UpdateState.InstallStatus.Committing))
+        assertTrue(UpdateState.markCommitStarted(op))
+        // Pre-commit failure thrown from the privileged backend before session.commit succeeded.
+        assertTrue(UpdateState.updateInstallStatus(op, UpdateState.InstallStatus.Failed(preCommitFailure.message ?: "pre-commit failed")))
+        assertTrue(UpdateState.installStatus.value is UpdateState.InstallStatus.Failed)
+        assertNull(journalRecord())
+        UpdateState.resetInstallStatus()
+        val op2 = claim()
+        assertNotEquals(op, op2)
+        assertEquals(UpdateState.InstallStatus.Downloading, UpdateState.installStatus.value)
+    }
+
+    @Test
+    fun d_pendingUserActionFromPrivilegedServiceKeepsPreviousExplicitFailureBehavior() {
+        val waiter = PrivilegedInstallResultWaiter(timeoutMillis = 1_000)
+        waiter.onCallback(InstallCallbackPolicy.STATUS_PENDING_USER_ACTION, null)
+        val outcome = waiter.awaitOutcome()
+        assertTrue(outcome is PrivilegedInstallOutcome.ExplicitFailure)
+        assertEquals(InstallCallbackPolicy.STATUS_PENDING_USER_ACTION, (outcome as PrivilegedInstallOutcome.ExplicitFailure).status)
+        val ex = PrivilegedInstallResultPolicy.exceptionFor(outcome)
+        assertTrue(ex is IOException)
+        assertFalse(ex is InstallOutcomeUnknownException)
+        assertTrue(ex!!.message.orEmpty().contains("requires user confirmation"))
+        assertFalse(PrivilegedInstallResultPolicy.mapClientFailure(IllegalStateException(ex.message, ex)) is InstallResultUnknownException)
+    }
+
+    @Test
+    fun e_interruptedWaitAfterCommitIsUnknownNotOrdinaryFailure() {
+        val waiter = PrivilegedInstallResultWaiter(timeoutMillis = 5_000)
+        val outcome = java.util.concurrent.atomic.AtomicReference<PrivilegedInstallOutcome>()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val thread = Thread {
+            started.countDown()
+            outcome.set(waiter.awaitOutcome())
+        }
+        thread.start()
+        assertTrue(started.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        Thread.sleep(100)
+        thread.interrupt()
+        thread.join(2_000)
+        val got = outcome.get()
+        assertTrue("interrupted wait must be Unknown", got is PrivilegedInstallOutcome.Unknown)
+        assertTrue(PrivilegedInstallResultPolicy.exceptionFor(got) is InstallOutcomeUnknownException)
+    }
+}

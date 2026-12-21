@@ -121,6 +121,13 @@ object UpdateState {
     @Volatile
     internal var sessionAbandoner: (Int) -> Boolean = { sessionId -> abandonSystemSession(sessionId) }
 
+    /** Owner of the current validated cached-path pointer (null for legacy/unscoped pointers). */
+    private var cachedApkOwnerOperationId: String? = null
+
+    /** Injectable Settings.cachedApkPath writer (JVM tests replace it). */
+    @Volatile
+    internal var persistCachedApkPath: (String) -> Unit = { path -> Settings.cachedApkPath = path }
+
     private fun journal(): InstallJournal =
         journalStore ?: InstallJournal(File(Application.application.filesDir, InstallJournal.FILE_NAME))
             .also { journalStore = it }
@@ -139,6 +146,9 @@ object UpdateState {
             downloadProgress.value = null
             downloadError.value = null
             sessionAbandoner = { true }
+            cachedApkFile.value = null
+            cachedApkOwnerOperationId = null
+            persistCachedApkPath = {}
         }
     }
 
@@ -207,15 +217,42 @@ object UpdateState {
     }
 
     @Synchronized
-    fun updateInstallStatus(operationId: String, status: InstallStatus): Boolean {
+    fun updateInstallStatus(operationId: String, status: InstallStatus): Boolean =
+        updateInstallStatusLocked(operationId, status, systemCallback = false)
+
+    /**
+     * Applies a terminal outcome reported by the platform's PackageInstaller callback. Unlike a
+     * client-side Cancel (which must stay refused from Submitted/Installing), the system's own
+     * STATUS_FAILURE_ABORTED -> Cancelled is authoritative and must be accepted even from
+     * Submitted/PendingUserAction: the platform has already terminated the session. It clears the
+     * journal/pending exactly like any other terminal transition; old operation ids stay stale.
+     */
+    @Synchronized
+    fun applySystemCallbackOutcome(operationId: String, status: InstallStatus): Boolean {
+        if (status != InstallStatus.Success &&
+            status != InstallStatus.Cancelled &&
+            status !is InstallStatus.Failed
+        ) {
+            warn("Ignoring non-terminal system callback status $status for $operationId")
+            return false
+        }
+        return updateInstallStatusLocked(operationId, status, systemCallback = true)
+    }
+
+    @Synchronized
+    private fun updateInstallStatusLocked(
+        operationId: String,
+        status: InstallStatus,
+        systemCallback: Boolean,
+    ): Boolean {
         if (!isCurrentOperation(operationId)) {
             warn("Ignoring stale install status $status for operation $operationId")
             return false
         }
         val previous = installStatus.value
-        if (status == InstallStatus.Cancelled && !previous.canCancel) {
-            // Installing/Submitted mean a commit may already be running; only the explicit
-            // timed-out/cancelled-after-commit path (markResultUnknown) may leave them.
+        if (status == InstallStatus.Cancelled && !previous.canCancel && !systemCallback) {
+            // Installing/Submitted mean a commit may already be running; a *client* Cancel must
+            // stay refused. Only an authoritative system callback (or markResultUnknown) applies.
             warn("Refusing to turn irreversible $previous into Cancelled for $operationId")
             return false
         }
@@ -229,7 +266,7 @@ object UpdateState {
             clearJournalIfOwned(operationId)
             activeInfo = null
         }
-        log("install operation $operationId -> $status")
+        log("install operation $operationId -> $status${if (systemCallback) " (system callback)" else ""}")
         return true
     }
 
@@ -563,6 +600,47 @@ object UpdateState {
         return true
     }
 
+    /**
+     * Publishes the validated cached-path pointer only if [operationId] still owns the slot. An
+     * old operation whose verification finishes after Cancel + a new claim must not overwrite the
+     * newer operation's cached pointer.
+     */
+    @Synchronized
+    fun publishApkPathIfCurrent(operationId: String, file: File): Boolean {
+        if (!isCurrentOperation(operationId)) {
+            warn("Ignoring stale cache pointer publish for $operationId (current=${activeOperationId.value})")
+            return false
+        }
+        cachedApkFile.value = file
+        cachedApkOwnerOperationId = operationId
+        persistCachedApkPath(file.absolutePath)
+        log("install operation $operationId published validated cache pointer ${file.absolutePath}")
+        return true
+    }
+
+    /**
+     * Invalidates the cached-path pointer only if [operationId] still owns the slot and the pointer
+     * is not owned by a different (newer) operation. An old operation whose verification fails
+     * after a new operation saved its own valid cache pointer must not clear that pointer.
+     */
+    @Synchronized
+    fun invalidateCachedApkIfCurrent(operationId: String): Boolean {
+        if (!isCurrentOperation(operationId)) {
+            warn("Ignoring stale cache pointer invalidation for $operationId")
+            return false
+        }
+        val owner = cachedApkOwnerOperationId
+        if (owner != null && owner != operationId) {
+            warn("Ignoring cache pointer invalidation from $operationId: pointer belongs to $owner")
+            return false
+        }
+        cachedApkFile.value = null
+        cachedApkOwnerOperationId = null
+        persistCachedApkPath("")
+        log("install operation $operationId invalidated the cached-path pointer")
+        return true
+    }
+
     @Synchronized
     fun setUpdate(info: UpdateInfo?) {
         updateInfo.value = info
@@ -665,9 +743,11 @@ object UpdateState {
             // before any reuse or commit.
             if (UpdateApkCache.matchesMetadata(apkFile, info, BuildConfig.APPLICATION_ID, expectedAbi)) {
                 cachedApkFile.value = apkFile
+                cachedApkOwnerOperationId = null
                 log("Cached APK metadata matches ${info.versionName} (digest verified before use)")
             } else {
                 warn("Ignoring cached APK that does not belong to ${info.versionName} (${info.versionCode})")
+                cachedApkOwnerOperationId = null
                 Settings.cachedApkPath = ""
             }
         }
@@ -680,11 +760,13 @@ object UpdateState {
     fun saveApkPath(file: File) {
         Settings.cachedApkPath = file.absolutePath
         cachedApkFile.value = file
+        cachedApkOwnerOperationId = null
     }
 
     /** Drops only our pointer to the unusable APK; never touches unrelated cache files. */
     fun invalidateCachedApk() {
         cachedApkFile.value = null
+        cachedApkOwnerOperationId = null
         Settings.cachedApkPath = ""
     }
 
@@ -693,5 +775,6 @@ object UpdateState {
         Settings.cachedApkPath = ""
         Settings.lastShownUpdateVersion = 0
         cachedApkFile.value = null
+        cachedApkOwnerOperationId = null
     }
 }

@@ -18,7 +18,17 @@ class ShizukuPrivilegedService : IShizukuService.Stub() {
     }
 
     override fun installPackage(apk: ParcelFileDescriptor?, size: Long, userId: Int) {
-        if (apk == null) throw IOException("APK file descriptor is null")
-        PrivilegedServiceUtils.installPackage(apk, size, userId)
+        if (apk == null) throw IllegalStateException("APK file descriptor is null")
+        try {
+            PrivilegedServiceUtils.installPackage(apk, size, userId)
+        } catch (e: InstallOutcomeUnknownException) {
+            // Preserve the marker-bearing message across Binder (subclass is reconstructed as a
+            // plain IllegalStateException by Parcel.readException).
+            throw IllegalStateException(e.message, e)
+        } catch (e: Exception) {
+            // Explicit pre-commit/final failure: a normal IllegalStateException, not a transport
+            // RemoteException, so the client records a retryable Failed instead of Unknown.
+            throw IllegalStateException(e.message ?: e.toString(), e)
+        }
     }
 }

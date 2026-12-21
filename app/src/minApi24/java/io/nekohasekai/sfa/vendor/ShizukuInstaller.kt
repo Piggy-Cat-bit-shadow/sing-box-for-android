@@ -74,6 +74,12 @@ object ShizukuInstaller {
                             "Shizuku install result unknown: binder transaction failed (${e.message})",
                             e,
                         )
+                    } catch (e: Exception) {
+                        // Marker-bearing server unknown (post-commit timeout/interrupt) ->
+                        // Unknown; ordinary server failure stays ordinary -> retryable Failed.
+                        val mapped = PrivilegedInstallResultPolicy.mapClientFailure(e)
+                        if (mapped is InstallResultUnknownException) throw mapped
+                        throw e
                     }
                 }
             }

@@ -16,9 +16,6 @@ import android.util.Log
 import io.nekohasekai.sfa.BuildConfig
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 object PrivilegedServiceUtils {
     private const val TAG = "PrivilegedServiceUtils"
@@ -125,43 +122,21 @@ object PrivilegedServiceUtils {
                 }
             }
 
-            // The package manager can deliver more than one callback (e.g. pending + final). Only
-            // the first one settles the wait; later ones are logged and can never replace it.
-            val resultIntent = AtomicReference<Intent?>()
-            val latch = CountDownLatch(1)
-
+            // The package manager can deliver more than one callback (e.g. pending + final). The
+            // pure waiter keeps the first one; a timeout/interrupt/missing result after commit is
+            // Unknown (not a known failure): the install may still complete later.
+            val waiter = PrivilegedInstallResultWaiter(INSTALL_RESULT_TIMEOUT_SECONDS * 1000L)
             val intentSender = createIntentSender { intent ->
-                if (resultIntent.compareAndSet(null, intent)) {
-                    latch.countDown()
-                } else {
-                    Log.w(TAG, "Ignoring additional install callback")
-                }
+                waiter.onCallback(
+                    intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE),
+                    intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE),
+                )
             }
 
             session.commit(intentSender)
             committed = true
 
-            val delivered = try {
-                latch.await(INSTALL_RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw IOException("Interrupted while waiting for installation result", e)
-            }
-            if (!delivered) {
-                throw IOException(
-                    "Installation timed out after ${INSTALL_RESULT_TIMEOUT_SECONDS}s waiting for package manager result",
-                )
-            }
-
-            val intent = resultIntent.get() ?: throw IOException("Installation finished without a result")
-            val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-            val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                throw IOException("Installation requires user confirmation (status $status)")
-            }
-            if (status != PackageInstaller.STATUS_SUCCESS) {
-                throw IOException("Installation failed ($status): $message")
-            }
+            PrivilegedInstallResultPolicy.exceptionFor(waiter.awaitOutcome())?.let { throw it }
         } catch (e: Throwable) {
             if (!committed) {
                 runCatching { packageInstaller.abandonSession(sessionId) }

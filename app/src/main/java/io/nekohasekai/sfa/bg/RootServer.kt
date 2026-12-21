@@ -64,8 +64,19 @@ class RootServer : RootService() {
         }
 
         override fun installPackage(apk: ParcelFileDescriptor?, size: Long, userId: Int) {
-            if (apk == null) throw IOException("APK file descriptor is null")
-            PrivilegedServiceUtils.installPackage(apk, size, userId)
+            if (apk == null) throw IllegalStateException("APK file descriptor is null")
+            try {
+                PrivilegedServiceUtils.installPackage(apk, size, userId)
+            } catch (e: io.nekohasekai.sfa.vendor.InstallOutcomeUnknownException) {
+                // IllegalStateException message (with the unknown marker) is the only payload that
+                // survives Binder.readException; the subclass itself does not survive.
+                throw IllegalStateException(e.message, e)
+            } catch (e: Exception) {
+                // Explicit server failure (pre-commit copy/fsync/commit error or final non-success
+                // callback) must reach the client as an ordinary IllegalStateException, not as a
+                // transport failure (which the client treats as unknown).
+                throw IllegalStateException(e.message ?: e.toString(), e)
+            }
         }
 
         override fun exportDebugInfo(outputPath: String?): String = DebugInfoExporter.export(
