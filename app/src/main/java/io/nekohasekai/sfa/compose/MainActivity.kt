@@ -113,6 +113,7 @@ import io.nekohasekai.sfa.compose.component.RemoteStatusBar
 import io.nekohasekai.sfa.compose.component.ServiceStatusBar
 import io.nekohasekai.sfa.compose.component.SnackbarHost
 import io.nekohasekai.sfa.compose.component.UpdateAvailableDialog
+import io.nekohasekai.sfa.compose.component.UpdateInstallDialog
 import io.nekohasekai.sfa.compose.component.UptimeText
 import io.nekohasekai.sfa.compose.navigation.NavHost
 import io.nekohasekai.sfa.compose.navigation.NewProfileArgs
@@ -152,6 +153,7 @@ import io.nekohasekai.sfa.utils.ReloadIdentity
 import io.nekohasekai.sfa.utils.ProfileApply
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import io.nekohasekai.sfa.vendor.Vendor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -683,11 +685,6 @@ class MainActivity :
             updateInfo!!.versionCode > Settings.lastShownUpdateVersion
         var showUpdateDialog by remember { mutableStateOf(true) }
 
-        // Download dialog state
-        var showDownloadDialog by remember { mutableStateOf(false) }
-        var downloadJob by remember { mutableStateOf<Job?>(null) }
-        var downloadError by remember { mutableStateOf<String?>(null) }
-
         if (showUpdateDialog && shouldShowUpdateDialog) {
             UpdateAvailableDialog(
                 updateInfo = updateInfo!!,
@@ -696,74 +693,23 @@ class MainActivity :
                     showUpdateDialog = false
                 },
                 onUpdate = {
-                    showDownloadDialog = true
-                    downloadError = null
-                    downloadJob = scope.launch {
+                    val info = updateInfo ?: return@UpdateAvailableDialog
+                    scope.launch {
                         try {
-                            withContext(Dispatchers.IO) {
-                                Vendor.downloadAndInstall(
-                                    this@MainActivity,
-                                    updateInfo!!.downloadUrl,
-                                )
-                            }
-                            showDownloadDialog = false
+                            Vendor.downloadAndInstall(this@MainActivity, info)
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            downloadError = e.message
+                            // The shared status dialog observes UpdateState and shows stages/errors.
+                            Log.d("MainActivity", "Update install ended with: ${e.message}")
                         }
                     }
                 },
             )
         }
 
-        // Download progress dialog
-        if (showDownloadDialog) {
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text(stringResource(R.string.update)) },
-                text = {
-                    Column {
-                        if (downloadError != null) {
-                            Text(
-                                downloadError!!,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        } else {
-                            val progress by UpdateState.downloadProgress
-                            val progressValue = progress
-                            Column {
-                                if (progressValue != null) {
-                                    Text("${stringResource(R.string.downloading)} ${(progressValue * 100).toInt()}%")
-                                } else {
-                                    Text(stringResource(R.string.downloading))
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                                if (progressValue != null) {
-                                    LinearProgressIndicator(
-                                        progress = { progressValue },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                } else {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            downloadJob?.cancel()
-                            downloadJob = null
-                            showDownloadDialog = false
-                            downloadError = null
-                            UpdateState.downloadProgress.value = null
-                        },
-                    ) {
-                        Text(stringResource(if (downloadError != null) R.string.ok else android.R.string.cancel))
-                    }
-                },
-            )
-        }
+        // One status-driven dialog for download/verify/commit/pending/success/failure/cancel.
+        UpdateInstallDialog()
 
         val remoteServer by RemoteControlManager.remoteServer.collectAsState()
         val remoteConnected by RemoteControlManager.isConnected.collectAsState()

@@ -1,8 +1,10 @@
 package io.nekohasekai.sfa.vendor
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings as AndroidSettings
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -17,6 +19,9 @@ import io.nekohasekai.sfa.update.UpdateSource
 import io.nekohasekai.sfa.update.UpdateState
 import io.nekohasekai.sfa.update.UpdateTrack
 import io.nekohasekai.sfa.update.checkFDroidUpdate
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val ROOT_VERIFY_TIMEOUT_MS = 20_000L
 
 object Vendor : VendorInterface {
     private const val TAG = "Vendor"
@@ -97,6 +102,8 @@ object Vendor : VendorInterface {
 
     override val hasCustomUpdate = true
 
+    override val supportsShizuku = true
+
     // JiejieBox is not distributed on F-Droid, so that source could only ever answer "no update"
     // (the mirror lookup is keyed by this application id). Offering it would be a dead switch; the
     // remaining source is the release channel the product actually ships from.
@@ -122,7 +129,10 @@ object Vendor : VendorInterface {
     override suspend fun verifySilentInstallMethod(method: String): Boolean {
         return when (method) {
             "PACKAGE_INSTALLER" -> {
-                ApkInstaller.canSystemSilentInstall()
+                // "Silent" through the system installer needs API 31+ and the unknown-sources grant.
+                // Missing the grant must surface so the settings screen offers the permission row.
+                ApkInstaller.canSystemSilentInstall() &&
+                    SystemPackageInstaller.canRequestPackageInstalls(Application.application)
             }
             "SHIZUKU" -> {
                 if (!ShizukuInstaller.isAvailable()) {
@@ -134,18 +144,30 @@ object Vendor : VendorInterface {
                 }
                 true
             }
-            "ROOT" -> RootClient.checkRootAvailable()
+            "ROOT" -> withTimeoutOrNull(ROOT_VERIFY_TIMEOUT_MS) {
+                RootClient.checkRootAvailable()
+            } == true
             else -> false
         }
     }
 
-    override suspend fun downloadAndInstall(context: android.content.Context, downloadUrl: String) {
-        val cachedApk = UpdateState.cachedApkFile.value
-        val apkFile = if (cachedApk != null && cachedApk.exists() && cachedApk.length() > 0) {
-            cachedApk
-        } else {
-            ApkDownloader().use { it.download(downloadUrl) }
-        }
-        ApkInstaller.install(context, apkFile)
+    override fun canInstallFromUnknownSources(context: Context): Boolean =
+        SystemPackageInstaller.canRequestPackageInstalls(context)
+
+    override fun openInstallPermissionSettings(context: Context): Boolean = try {
+        context.startActivity(
+            Intent(
+                AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        true
+    } catch (e: Exception) {
+        Log.e(TAG, "Unable to open install permission settings", e)
+        false
+    }
+
+    override suspend fun downloadAndInstall(context: Context, updateInfo: UpdateInfo) {
+        UpdateInstallFlow.downloadAndInstall(context, updateInfo)
     }
 }

@@ -1,0 +1,199 @@
+package io.nekohasekai.sfa.update
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+/**
+ * U-07 cache identity matrix. The old rule was `exists() && length() > 0`, which accepted the
+ * complete-but-old 0.1.65 APK for the offered 0.1.66 update. These tests exercise the real
+ * [UpdateApkCache] file format on a temporary directory.
+ */
+class UpdateApkCacheTest {
+    private lateinit var baseDir: File
+    private val packageName = "io.github.piggycatbitshadow.jiejiebox"
+
+    private val oldInfo = UpdateInfo(
+        versionCode = 753,
+        versionName = "0.1.65",
+        downloadUrl = "https://example.invalid/JiejieBox-0.1.65-arm64-v8a.apk",
+        releaseUrl = "https://example.invalid/release/753",
+        releaseNotes = null,
+        isPrerelease = false,
+        fileSize = 32L,
+    )
+    private val newInfo = UpdateInfo(
+        versionCode = 754,
+        versionName = "0.1.66",
+        downloadUrl = "https://example.invalid/JiejieBox-0.1.66-arm64-v8a.apk",
+        releaseUrl = "https://example.invalid/release/754",
+        releaseNotes = null,
+        isPrerelease = false,
+        fileSize = 48L,
+    )
+
+    private val oldBytes = ByteArray(32) { 0x11 }
+    private val newBytes = ByteArray(48) { 0x22 }
+
+    @Before
+    fun setUp() {
+        baseDir = Files.createTempDirectory("sfa-update-cache-test").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        baseDir.deleteRecursively()
+    }
+
+    private fun writeCompleted(info: UpdateInfo, bytes: ByteArray, pkg: String = packageName): File {
+        val dir = UpdateApkCache.cacheDir(baseDir)
+        dir.mkdirs()
+        val part = File(dir, UpdateApkCache.PART_NAME)
+        part.writeBytes(bytes)
+        val finalFile = File(dir, UpdateApkCache.FILE_NAME)
+        val identity = UpdateApkCache.identityFor(
+            info,
+            pkg,
+            UpdateApkCache.assetAbi(info.downloadUrl),
+            bytes.size.toLong(),
+            UpdateApkCache.sha256(part),
+        )
+        UpdateApkCache.writeCompleted(part, finalFile, identity)
+        return finalFile
+    }
+
+    private fun validate(
+        file: File,
+        info: UpdateInfo,
+        pkg: String = packageName,
+        abi: String? = UpdateApkCache.assetAbi(info.downloadUrl),
+    ) = UpdateApkCache.validateCachedApk(file, info, pkg, abi)
+
+    @Test
+    fun oldVersionCacheIsRejectedForTheNewOfferAndReplacedAfterANewCompleteDownload() {
+        val file = writeCompleted(oldInfo, oldBytes)
+        // exists() && length() > 0 is exactly what the legacy rule accepted.
+        assertEquals(32L, file.length())
+        assertNull("0.1.65 cache must never validate as the 0.1.66 asset", validate(file, newInfo))
+        val staleIdentity = UpdateApkCache.readIdentity(file)
+        assertNotNull(staleIdentity)
+        assertEquals(753, staleIdentity!!.versionCode)
+
+        // A fresh complete 0.1.66 download at the same path validates as the new asset.
+        writeCompleted(newInfo, newBytes)
+        val fresh = validate(file, newInfo)
+        assertNotNull(fresh)
+        assertEquals(754, fresh!!.versionCode)
+        assertEquals("0.1.66", fresh.versionName)
+        assertNull(validate(file, oldInfo))
+    }
+
+    @Test
+    fun sameAssetRetryReusesTheCompleteIdenticalApk() {
+        val file = writeCompleted(newInfo, newBytes)
+        val first = validate(file, newInfo)
+        val second = validate(file, newInfo)
+        assertNotNull(first)
+        assertNotNull(second)
+        assertEquals(first, second)
+        assertEquals(48L, file.length())
+        assertEquals(UpdateApkCache.sha256(file), second!!.sha256)
+        // The retry path did not need to change the bytes.
+        assertEquals(0x22.toByte(), file.readBytes().first())
+    }
+
+    @Test
+    fun partialDownloadIsNeverTreatedAsComplete() {
+        val dir = UpdateApkCache.cacheDir(baseDir)
+        dir.mkdirs()
+        File(dir, UpdateApkCache.PART_NAME).writeBytes(newBytes.copyOf(20))
+        val finalFile = File(dir, UpdateApkCache.FILE_NAME)
+        assertNull("only a .part file exists", validate(finalFile, newInfo))
+
+        // A complete file later truncated (interrupted) no longer matches its identity.
+        writeCompleted(newInfo, newBytes)
+        finalFile.writeBytes(newBytes.copyOf(20))
+        assertNull("truncated file with stale sidecar", validate(finalFile, newInfo))
+    }
+
+    @Test
+    fun aFileWithoutIdentitySidecarIsRejectedEvenIfItLooksLikeAnApk() {
+        val dir = UpdateApkCache.cacheDir(baseDir)
+        dir.mkdirs()
+        val finalFile = File(dir, UpdateApkCache.FILE_NAME)
+        finalFile.writeBytes(newBytes)
+        assertNull(validate(finalFile, newInfo))
+    }
+
+    @Test
+    fun crashBetweenApkMoveAndIdentityWriteLeavesTheOldIdentityInvalid() {
+        val file = writeCompleted(oldInfo, oldBytes)
+        // Simulate replacing the APK bytes first, before the sidecar is written.
+        file.writeBytes(newBytes)
+        assertNull("new bytes + old identity must not be reusable", validate(file, newInfo))
+        assertNull(validate(file, oldInfo))
+    }
+
+    @Test
+    fun wrongPackageWrongAbiWrongSizeAndWrongDigestAreRejected() {
+        val file = writeCompleted(newInfo, newBytes)
+        assertNull(validate(file, newInfo, pkg = "io.example.other"))
+        assertNull(validate(file, newInfo, abi = "x86_64"))
+        assertNull(validate(file, newInfo.copy(fileSize = 49L)))
+        assertNull(validate(file, newInfo.copy(downloadUrl = newInfo.downloadUrl + "?changed=1")))
+        // Change the bytes while keeping the identity: SHA-256 catches it.
+        val changed = newBytes.copyOf()
+        changed[0] = 0x23
+        file.writeBytes(changed)
+        assertNull(validate(file, newInfo))
+    }
+
+    @Test
+    fun declaredSizeMismatchIsRejectedEvenWhenTheIdentityWasBuiltFromTheShortFile() {
+        val dir = UpdateApkCache.cacheDir(baseDir)
+        dir.mkdirs()
+        val file = File(dir, UpdateApkCache.FILE_NAME)
+        file.writeBytes(newBytes.copyOf(40))
+        val identity = UpdateApkCache.identityFor(
+            newInfo,
+            packageName,
+            "arm64-v8a",
+            40L,
+            UpdateApkCache.sha256(file),
+        )
+        UpdateApkCache.writeIdentity(file, identity)
+        assertNull(validate(file, newInfo))
+    }
+
+    @Test
+    fun assetAbiComesFromThePublishedFileName() {
+        assertEquals(
+            "arm64-v8a",
+            UpdateApkCache.assetAbi("https://github.com/x/releases/download/v0.1.66/JiejieBox-0.1.66-arm64-v8a.apk"),
+        )
+        assertEquals(
+            "x86_64",
+            UpdateApkCache.assetAbi("https://example.invalid/JiejieBox-0.1.66-x86_64.apk?download=1"),
+        )
+        assertNull(UpdateApkCache.assetAbi("https://example.invalid/JiejieBox-0.1.66-universal.apk"))
+        assertNull(UpdateApkCache.assetAbi("https://example.invalid/latest.apk"))
+    }
+
+    @Test
+    fun identityListsTheAssetFactsThatTheOfferMustMatch() {
+        val identity = UpdateApkCache.identityFor(newInfo, packageName, "arm64-v8a", 48L, "ab".repeat(32))
+        assertEquals(754, identity.versionCode)
+        assertEquals("0.1.66", identity.versionName)
+        assertEquals(newInfo.downloadUrl, identity.downloadUrl)
+        assertEquals(48L, identity.declaredSize)
+        assertEquals(packageName, identity.packageName)
+        assertEquals("arm64-v8a", identity.abi)
+        assertEquals(48L, identity.length)
+        assertEquals(64, identity.sha256.length)
+    }
+}

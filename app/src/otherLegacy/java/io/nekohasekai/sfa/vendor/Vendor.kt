@@ -1,8 +1,10 @@
 package io.nekohasekai.sfa.vendor
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings as AndroidSettings
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -15,6 +17,9 @@ import io.nekohasekai.sfa.update.UpdateCheckException
 import io.nekohasekai.sfa.update.UpdateInfo
 import io.nekohasekai.sfa.update.UpdateState
 import io.nekohasekai.sfa.update.UpdateTrack
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val ROOT_VERIFY_TIMEOUT_MS = 20_000L
 
 object Vendor : VendorInterface {
     private const val TAG = "Vendor"
@@ -108,19 +113,33 @@ object Vendor : VendorInterface {
 
     override suspend fun verifySilentInstallMethod(method: String): Boolean = when (method) {
         "PACKAGE_INSTALLER" -> {
-            ApkInstaller.canSystemSilentInstall()
+            ApkInstaller.canSystemSilentInstall() &&
+                SystemPackageInstaller.canRequestPackageInstalls(Application.application)
         }
-        "ROOT" -> RootClient.checkRootAvailable()
+        "ROOT" -> withTimeoutOrNull(ROOT_VERIFY_TIMEOUT_MS) {
+            RootClient.checkRootAvailable()
+        } == true
+        // This build does not link Shizuku; never report it as available.
         else -> false
     }
 
-    override suspend fun downloadAndInstall(context: android.content.Context, downloadUrl: String) {
-        val cachedApk = UpdateState.cachedApkFile.value
-        val apkFile = if (cachedApk != null && cachedApk.exists() && cachedApk.length() > 0) {
-            cachedApk
-        } else {
-            ApkDownloader().use { it.download(downloadUrl) }
-        }
-        ApkInstaller.install(context, apkFile)
+    override fun canInstallFromUnknownSources(context: Context): Boolean =
+        SystemPackageInstaller.canRequestPackageInstalls(context)
+
+    override fun openInstallPermissionSettings(context: Context): Boolean = try {
+        context.startActivity(
+            Intent(
+                AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        true
+    } catch (e: Exception) {
+        Log.e(TAG, "Unable to open install permission settings", e)
+        false
+    }
+
+    override suspend fun downloadAndInstall(context: Context, updateInfo: UpdateInfo) {
+        UpdateInstallFlow.downloadAndInstall(context, updateInfo)
     }
 }

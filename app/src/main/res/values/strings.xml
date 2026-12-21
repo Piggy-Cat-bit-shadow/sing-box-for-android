@@ -292,6 +292,17 @@
     <string name="exporting">Exporting…</string>
     <string name="no_updates_available">No updates available</string>
     <string name="new_version_available">New version available: %s</string>
+    <string name="update_install_verifying">Verifying update…</string>
+    <string name="update_install_committing">Submitting installation…</string>
+    <string name="update_install_awaiting_permission">Allow JiejieBox to install unknown apps, then return here to continue.</string>
+    <string name="update_install_pending_user_action">The system needs your confirmation to install this update.</string>
+    <string name="update_install_success">Update installed</string>
+    <string name="update_install_failed">Update installation failed</string>
+    <string name="update_install_cancelled">Update cancelled</string>
+    <string name="update_install_grant_permission">Grant permission</string>
+    <string name="update_install_continue">Continue installation</string>
+    <string name="update_install_open_settings_failed">Unable to open system settings: %s</string>
+    <string name="update_install_open_confirm_failed">Unable to open the system installer: %s</string>
     <string name="auto_update">Auto Update</string>
     <string name="auto_update_description">Automatically download and install updates in background</string>
     <string name="fdroid_mirror">F-Droid Mirror</string>

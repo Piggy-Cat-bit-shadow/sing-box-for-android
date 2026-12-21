@@ -12,13 +12,17 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.Os
+import android.util.Log
 import io.nekohasekai.sfa.BuildConfig
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 object PrivilegedServiceUtils {
+    private const val TAG = "PrivilegedServiceUtils"
+    private const val INSTALL_RESULT_TIMEOUT_SECONDS = 60L
 
     private val iPackageManagerStubClass by lazy { Class.forName("android.content.pm.IPackageManager\$Stub") }
     private val asInterfaceMethod by lazy { iPackageManagerStubClass.getMethod("asInterface", IBinder::class.java) }
@@ -111,6 +115,7 @@ object PrivilegedServiceUtils {
             iPackageInstaller.openSession(sessionId).asBinder(),
         )
         val session = createSession(iSession)
+        var committed = false
 
         try {
             ParcelFileDescriptor.AutoCloseInputStream(apkFd).use { inputStream ->
@@ -120,26 +125,52 @@ object PrivilegedServiceUtils {
                 }
             }
 
-            val resultIntent = arrayOfNulls<Intent>(1)
+            // The package manager can deliver more than one callback (e.g. pending + final). Only
+            // the first one settles the wait; later ones are logged and can never replace it.
+            val resultIntent = AtomicReference<Intent?>()
             val latch = CountDownLatch(1)
 
             val intentSender = createIntentSender { intent ->
-                resultIntent[0] = intent
-                latch.countDown()
+                if (resultIntent.compareAndSet(null, intent)) {
+                    latch.countDown()
+                } else {
+                    Log.w(TAG, "Ignoring additional install callback")
+                }
             }
 
             session.commit(intentSender)
-            latch.await(60, TimeUnit.SECONDS)
+            committed = true
 
-            val intent = resultIntent[0] ?: throw IOException("Installation timed out")
+            val delivered = try {
+                latch.await(INSTALL_RESULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("Interrupted while waiting for installation result", e)
+            }
+            if (!delivered) {
+                throw IOException(
+                    "Installation timed out after ${INSTALL_RESULT_TIMEOUT_SECONDS}s waiting for package manager result",
+                )
+            }
 
+            val intent = resultIntent.get() ?: throw IOException("Installation finished without a result")
             val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+            val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                throw IOException("Installation requires user confirmation (status $status)")
+            }
             if (status != PackageInstaller.STATUS_SUCCESS) {
-                val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                 throw IOException("Installation failed ($status): $message")
             }
+        } catch (e: Throwable) {
+            if (!committed) {
+                runCatching { packageInstaller.abandonSession(sessionId) }
+                    .onFailure { Log.w(TAG, "abandonSession($sessionId) failed", it) }
+            }
+            throw e
         } finally {
-            session.close()
+            runCatching { session.close() }
+                .onFailure { Log.w(TAG, "session.close failed", it) }
         }
     }
 

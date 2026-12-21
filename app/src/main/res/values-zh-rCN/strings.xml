@@ -285,6 +285,17 @@
     <string name="exporting">导出中…</string>
     <string name="no_updates_available">没有可用的更新</string>
     <string name="new_version_available">有新版本可用：%s</string>
+    <string name="update_install_verifying">正在校验更新…</string>
+    <string name="update_install_committing">正在提交安装…</string>
+    <string name="update_install_awaiting_permission">请允许 JiejieBox 安装未知应用，然后返回此处继续更新。</string>
+    <string name="update_install_pending_user_action">系统需要你确认才能安装此更新。</string>
+    <string name="update_install_success">更新安装完成</string>
+    <string name="update_install_failed">更新安装失败</string>
+    <string name="update_install_cancelled">已取消更新</string>
+    <string name="update_install_grant_permission">授予权限</string>
+    <string name="update_install_continue">继续安装</string>
+    <string name="update_install_open_settings_failed">无法打开系统设置：%s</string>
+    <string name="update_install_open_confirm_failed">无法打开系统安装确认：%s</string>
     <string name="auto_update">自动更新</string>
     <string name="auto_update_description">在后台自动下载和安装更新</string>
     <string name="update_source">更新来源</string>

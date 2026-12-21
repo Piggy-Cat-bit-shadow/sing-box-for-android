@@ -1,16 +1,32 @@
 package io.nekohasekai.sfa.vendor
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.os.Build
 import android.util.Log
+import io.nekohasekai.sfa.update.InstallCallbackPolicy
 import io.nekohasekai.sfa.update.UpdateState
 
 class InstallResultReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_INSTALL_COMPLETE = "io.nekohasekai.sfa.INSTALL_COMPLETE"
+        const val EXTRA_OPERATION_ID = "io.nekohasekai.sfa.extra.INSTALL_OPERATION_ID"
         private const val TAG = "InstallResultReceiver"
+
+        /**
+         * Foreground is determined from the process importance, not from catching an exception of
+         * startActivity: Android 10+ simply drops background activity starts without throwing.
+         */
+        internal fun isAppInForeground(): Boolean = try {
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -18,29 +34,55 @@ class InstallResultReceiver : BroadcastReceiver() {
 
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        val operationId = intent.getLongExtra(EXTRA_OPERATION_ID, 0L)
+        Log.d(TAG, "Install result: status=$status, message=$message, operationId=$operationId")
 
-        Log.d(TAG, "Install result: status=$status, message=$message")
+        // A result for a cancelled/dismissed/superseded operation must not overwrite the current one.
+        if (!UpdateState.isCurrentOperation(operationId)) {
+            Log.w(TAG, "Ignoring stale install result for operation $operationId")
+            return
+        }
 
-        when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                val confirmIntent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        when (val outcome = InstallCallbackPolicy.classify(status, message)) {
+            InstallCallbackPolicy.Outcome.PendingUserAction -> {
+                val confirmIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_INTENT)
                 }
-                confirmIntent?.let {
-                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(it)
+                if (confirmIntent == null) {
+                    Log.e(TAG, "Missing package installer confirmation intent")
+                    UpdateState.updateInstallStatus(
+                        operationId,
+                        UpdateState.InstallStatus.Failed("Missing package installer confirmation intent"),
+                    )
+                    return
+                }
+                UpdateState.setPendingUserAction(operationId, confirmIntent)
+                if (isAppInForeground()) {
+                    val launch = Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    try {
+                        context.startActivity(launch)
+                        Log.d(TAG, "Started system install confirmation (foreground)")
+                    } catch (e: Throwable) {
+                        // Keep PendingUserAction: the shared update dialog has a "Continue" button.
+                        Log.w(TAG, "Foreground confirmation start failed; pending state retained", e)
+                    }
+                } else {
+                    Log.d(TAG, "App is in background; keeping pending user action for recovery")
                 }
             }
-            PackageInstaller.STATUS_SUCCESS -> {
-                Log.d(TAG, "Installation successful")
-                UpdateState.setInstallStatus(UpdateState.InstallStatus.Success)
+            InstallCallbackPolicy.Outcome.Success -> {
+                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Success)
             }
-            else -> {
-                Log.e(TAG, "Installation failed: $status - $message")
-                UpdateState.setInstallStatus(UpdateState.InstallStatus.Failed(message ?: "Unknown error"))
+            InstallCallbackPolicy.Outcome.Cancelled -> {
+                Log.d(TAG, "Installation cancelled by user")
+                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Cancelled)
+            }
+            is InstallCallbackPolicy.Outcome.Failed -> {
+                Log.e(TAG, "Installation failed: ${outcome.message}")
+                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Failed(outcome.message))
             }
         }
     }

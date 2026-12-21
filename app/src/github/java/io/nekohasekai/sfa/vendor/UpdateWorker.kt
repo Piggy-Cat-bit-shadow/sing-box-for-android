@@ -15,6 +15,7 @@ import io.nekohasekai.sfa.update.UpdateSource
 import io.nekohasekai.sfa.update.UpdateState
 import io.nekohasekai.sfa.update.UpdateTrack
 import io.nekohasekai.sfa.update.checkFDroidUpdate
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 class UpdateWorker(private val appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
@@ -77,17 +78,44 @@ class UpdateWorker(private val appContext: Context, params: WorkerParameters) : 
             Log.d(TAG, "Update available: ${updateInfo.versionName}")
             UpdateState.setUpdate(updateInfo)
 
-            if (Settings.silentInstallEnabled && ApkInstaller.canSilentInstall()) {
-                Log.d(TAG, "Downloading update...")
-                val apkFile = ApkDownloader().use { it.download(updateInfo.downloadUrl) }
-
-                Log.d(TAG, "Installing update...")
-                ApkInstaller.install(appContext, apkFile)
-                Log.d(TAG, "Update installed successfully")
-            } else {
-                Log.d(TAG, "Silent install not available, update will be shown on next app launch")
+            if (!Settings.silentInstallEnabled) {
+                Log.d(TAG, "Silent install disabled; update only offered to the UI")
+                return Result.success()
             }
 
+            // Same entry as the manual Update button: it checks authorization/availability of the
+            // selected method, reuses only an identity-matching APK, verifies it, and commits with
+            // an operation id. It never substitutes a different privileged backend.
+            val submission = UpdateInstallFlow.downloadAndInstall(appContext, updateInfo)
+            when (submission) {
+                is InstallSubmission.AlreadyInProgress -> {
+                    Log.d(TAG, "Auto update skipped: operation ${submission.operationId} already in progress")
+                }
+                is InstallSubmission.Submitted -> {
+                    // PackageInstaller reports its outcome asynchronously. A commit is not an install:
+                    // record and report the observable stage instead of "installed successfully".
+                    val status = UpdateState.installStatus.value
+                    Log.d(
+                        TAG,
+                        "Auto update op=${submission.operationId} method=${submission.method} submitted; status=$status",
+                    )
+                }
+            }
+            Result.success()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: InstallPermissionRequiredException) {
+            // The flow recorded AwaitingPermission; the user resumes from the UI. Do not retry in a
+            // loop (which would keep re-posting the permission workflow).
+            Log.w(TAG, "Auto update awaits install permission", e)
+            Result.success()
+        } catch (e: InstallMethodUnavailableException) {
+            // The flow recorded Failed with the reason; retrying a denied/unavailable backend on a
+            // schedule would only prompt again. A new day / manual attempt can retry after fixing it.
+            Log.w(TAG, "Auto update method unavailable: ${e.message}", e)
+            Result.success()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Auto update permission/security failure: ${e.message}", e)
             Result.success()
         } catch (e: Exception) {
             Log.e(TAG, "Auto update failed", e)

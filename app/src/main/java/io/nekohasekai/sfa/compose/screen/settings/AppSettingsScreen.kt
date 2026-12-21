@@ -102,6 +102,7 @@ import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.component.UpdateAvailableDialog
+import io.nekohasekai.sfa.compose.component.UpdateInstallDialog
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
 import io.nekohasekai.sfa.constant.Status
@@ -116,8 +117,8 @@ import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.utils.HookStatusClient
 import io.nekohasekai.sfa.vendor.Vendor
 import io.nekohasekai.sfa.update.VersionRowClickAction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -165,9 +166,6 @@ fun AppSettingsScreen(
     var isVerifyingMethod by remember { mutableStateOf(false) }
     var silentInstallError by remember { mutableStateOf<String?>(null) }
 
-    var showDownloadDialog by remember { mutableStateOf(false) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-    var downloadError by remember { mutableStateOf<String?>(null) }
     var showUpdateAvailableDialog by remember { mutableStateOf(false) }
     var showVersionMenu by remember { mutableStateOf(false) }
 
@@ -294,54 +292,7 @@ fun AppSettingsScreen(
         )
     }
 
-    if (showDownloadDialog) {
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text(stringResource(R.string.update)) },
-            text = {
-                Column {
-                    if (downloadError != null) {
-                        Text(
-                            downloadError!!,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    } else {
-                        val progress by UpdateState.downloadProgress
-                        val progressValue = progress
-                        Column {
-                            if (progressValue != null) {
-                                Text("${stringResource(R.string.downloading)} ${(progressValue * 100).toInt()}%")
-                            } else {
-                                Text(stringResource(R.string.downloading))
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            if (progressValue != null) {
-                                LinearProgressIndicator(
-                                    progress = { progressValue },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        downloadJob?.cancel()
-                        downloadJob = null
-                        showDownloadDialog = false
-                        downloadError = null
-                        UpdateState.downloadProgress.value = null
-                    },
-                ) {
-                    Text(stringResource(if (downloadError != null) R.string.ok else android.R.string.cancel))
-                }
-            },
-        )
-    }
+    UpdateInstallDialog()
 
     if (showInstallMethodMenu) {
         InstallMethodDialog(
@@ -423,17 +374,15 @@ fun AppSettingsScreen(
             updateInfo = updateInfo!!,
             onDismiss = { showUpdateAvailableDialog = false },
             onUpdate = {
-                showDownloadDialog = true
-                downloadError = null
-                downloadJob = scope.launch {
+                val info = updateInfo ?: return@UpdateAvailableDialog
+                scope.launch {
                     try {
-                        withContext(Dispatchers.IO) {
-                            Vendor.downloadAndInstall(context, updateInfo!!.downloadUrl)
-                        }
-                        showDownloadDialog = false
+                        Vendor.downloadAndInstall(context, info)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        Log.e("AppSettingsScreen", "Error downloading update", e)
-                        downloadError = e.message
+                        // The status dialog observes UpdateState; failure is already recorded there.
+                        Log.d("AppSettingsScreen", "Update install ended with: ${e.message}")
                     }
                 }
             },
@@ -1575,7 +1524,9 @@ private fun InstallMethodDialog(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             add("PACKAGE_INSTALLER" to stringResource(R.string.install_method_package_installer))
         }
-        add("SHIZUKU" to stringResource(R.string.install_method_shizuku))
+        if (Vendor.supportsShizuku) {
+            add("SHIZUKU" to stringResource(R.string.install_method_shizuku))
+        }
         add("ROOT" to stringResource(R.string.install_method_root))
     }
 
