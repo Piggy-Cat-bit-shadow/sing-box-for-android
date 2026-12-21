@@ -800,6 +800,6 @@
     <string name="remote_servers">Servers</string>
     <string name="url_test_timeout">timeout</string>
     <string name="subscription_update">Subscription update</string>
-    <string name="subscription_direct_fallback">Allow direct fallback</string>
-    <string name="subscription_direct_fallback_description">If the active core HTTP/Mixed proxy path fails, try one direct download. When off, a failed proxy path is reported and no direct request is made.</string>
+    <string name="subscription_direct_fallback">Allow fallback without subscription proxy</string>
+    <string name="subscription_direct_fallback_description">If the active core HTTP/Mixed subscription proxy is unavailable or unreachable, try one download without that proxy. Android VPN/TUN routing still applies. When off, the failure is reported and no such request is made.</string>
 </resources>
