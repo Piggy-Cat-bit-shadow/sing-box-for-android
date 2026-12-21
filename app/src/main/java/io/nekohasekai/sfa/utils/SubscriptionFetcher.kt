@@ -1,9 +1,15 @@
 package io.nekohasekai.sfa.utils
 
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
+import java.net.SocketAddress
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -322,6 +328,16 @@ object SubscriptionFetcher {
             val current = loadSnapshot(snapshot)
             when (val selection = RuntimeInboundSelector.select(current)) {
                 is RuntimeInboundSelector.Selection.Unavailable -> {
+                    if (generationRetryUsed) {
+                        // A generation existed before this fetch and the switch is in progress:
+                        // the runtime is temporarily unavailable. This is NOT the "no proxy at
+                        // first" situation the user's fallback setting is for - never send a
+                        // request without the subscription proxy during the reload window.
+                        throw SubscriptionFetchException(
+                            FailureKind.CONFIG_CHANGED,
+                            "The running configuration changed during the update and the new generation is temporarily unavailable; retry",
+                        )
+                    }
                     val reason = selection.reason
                     if (allowDirectFallback) {
                         return withoutProxyAfterFailure(
@@ -419,6 +435,127 @@ object SubscriptionFetcher {
 
     private class SnapshotLookupSignal(message: String) : IOException(message)
 
+    /**
+     * Generation gate at the ACTUAL admission point: the socket's OutputStream verifies the pinned
+     * (instanceId, activeRevision) before every single write, i.e. before the CONNECT request, its
+     * Proxy-Authorization, every plain HTTP proxy request and every credential-bearing retry after
+     * a 407 challenge reach the wire. OkHttp's own CONNECT / proxy-auth machinery runs before any
+     * interceptor, so a network interceptor alone would be too late for these bytes.
+     */
+    private class GatedSocketFactory(
+        private val delegate: SocketFactory,
+        private val gate: () -> Unit,
+    ) : SocketFactory() {
+        override fun createSocket(): Socket = GatedSocket(delegate.createSocket(), gate)
+
+        override fun createSocket(host: String, port: Int): Socket = GatedSocket(delegate.createSocket(host, port), gate)
+
+        override fun createSocket(
+            host: String,
+            port: Int,
+            localHost: InetAddress,
+            localPort: Int,
+        ): Socket = GatedSocket(delegate.createSocket(host, port, localHost, localPort), gate)
+
+        override fun createSocket(address: InetAddress, port: Int): Socket = GatedSocket(delegate.createSocket(address, port), gate)
+
+        override fun createSocket(
+            address: InetAddress,
+            port: Int,
+            localAddress: InetAddress,
+            localPort: Int,
+        ): Socket = GatedSocket(delegate.createSocket(address, port, localAddress, localPort), gate)
+    }
+
+    private class GatedSocket(private val delegate: Socket, private val gate: () -> Unit) : Socket() {
+        private val gatedOutput: OutputStream by lazy { GatedOutputStream(delegate.getOutputStream(), gate) }
+
+        override fun connect(endpoint: SocketAddress) {
+            delegate.connect(endpoint)
+        }
+
+        override fun connect(endpoint: SocketAddress, timeout: Int) {
+            delegate.connect(endpoint, timeout)
+        }
+
+        override fun getInputStream(): InputStream = delegate.getInputStream()
+
+        override fun getOutputStream(): OutputStream = gatedOutput
+
+        override fun close() = delegate.close()
+
+        override fun isClosed(): Boolean = delegate.isClosed
+
+        override fun isConnected(): Boolean = delegate.isConnected
+
+        override fun isBound(): Boolean = delegate.isBound
+
+        override fun isInputShutdown(): Boolean = delegate.isInputShutdown
+
+        override fun isOutputShutdown(): Boolean = delegate.isOutputShutdown
+
+        override fun shutdownInput() = delegate.shutdownInput()
+
+        override fun shutdownOutput() = delegate.shutdownOutput()
+
+        override fun getInetAddress(): InetAddress? = delegate.inetAddress
+
+        override fun getLocalAddress(): InetAddress = delegate.localAddress
+
+        override fun getPort(): Int = delegate.port
+
+        override fun getLocalPort(): Int = delegate.localPort
+
+        override fun getRemoteSocketAddress(): SocketAddress? = delegate.remoteSocketAddress
+
+        override fun getLocalSocketAddress(): SocketAddress? = delegate.localSocketAddress
+
+        override fun setSoTimeout(timeout: Int) {
+            delegate.soTimeout = timeout
+        }
+
+        override fun getSoTimeout(): Int = delegate.soTimeout
+
+        override fun setTcpNoDelay(on: Boolean) {
+            delegate.tcpNoDelay = on
+        }
+
+        override fun getTcpNoDelay(): Boolean = delegate.tcpNoDelay
+
+        override fun toString(): String = "GatedSocket($delegate)"
+    }
+
+    private class GatedOutputStream(private val delegate: OutputStream, private val gate: () -> Unit) : OutputStream() {
+        override fun write(b: Int) {
+            passGate()
+            delegate.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            passGate()
+            delegate.write(b, off, len)
+        }
+
+        /**
+         * On a rejected gate, close the stream/socket before throwing. OkHttp's CallServerInterceptor
+         * still tries to read a response after a request-write IOException (the server may have
+         * answered); closing our socket makes that read fail immediately instead of waiting for the
+         * 30s read timeout before the bounded retry can start.
+         */
+        private fun passGate() {
+            try {
+                gate()
+            } catch (e: IOException) {
+                runCatching { close() }
+                throw e
+            }
+        }
+
+        override fun flush() = delegate.flush()
+
+        override fun close() = delegate.close()
+    }
+
     private suspend fun loadSnapshot(snapshot: () -> RuntimeInboundSnapshot?): RuntimeInboundSnapshot? =
         try {
             snapshot()
@@ -440,8 +577,23 @@ object SubscriptionFetcher {
         val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(endpoint.host, endpoint.port))
         val builder = baseClientBuilder().proxy(proxy)
         clientConfig?.invoke(builder)
-        // Connection admission: runs after the connection is established and before the request
-        // is written (also for every redirect request). If the generation moved, abort the call.
+        // Actual admission gate: every byte written to the proxy socket (CONNECT line, CONNECT's
+        // Proxy-Authorization, plain HTTP request, post-407 credential retry) first verifies the
+        // pinned generation. A changed generation aborts the write before anything reaches the
+        // new listener; the fetch loop then retries once against the new generation.
+        builder.socketFactory(
+            GatedSocketFactory(javax.net.SocketFactory.getDefault()) {
+                val live =
+                    try {
+                        snapshot()
+                    } catch (e: RuntimeSnapshotException) {
+                        throw SnapshotLookupSignal(e.message ?: "kernel runtime inbound snapshot unavailable")
+                    }
+                if (!expected.sameGeneration(live)) throw GenerationChangedSignal()
+            },
+        )
+        // Second, defense-in-depth check before each application request (also every redirect):
+        // alongside the credential sanitising below. The socket gate already ran before CONNECT.
         builder.addNetworkInterceptor { chain ->
             val live =
                 try {
