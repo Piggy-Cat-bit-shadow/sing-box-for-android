@@ -178,7 +178,10 @@ object UpdateInstallFlow {
                 return cached
             }
             Log.w(TAG, "op=$operationId cached APK is invalid for ${info.versionName}; re-downloading")
-            UpdateState.invalidateCachedApk()
+            // Ownership-scoped invalidation: a stale old operation cannot clear a newer pointer;
+            // a pointer owned by an earlier operation is left until this current operation
+            // publishes its own validated artifact below.
+            UpdateState.invalidateCachedApkIfCurrent(operationId)
         }
 
         ensureCurrent()
@@ -193,12 +196,17 @@ object UpdateInstallFlow {
             }
             ApkArchiveVerifier.verifyUpdateApk(context, downloaded, info)
         } catch (e: Exception) {
-            UpdateState.invalidateCachedApk()
+            // Only a still-current owner may clear the cache pointer (never a newer op's pointer).
+            UpdateState.invalidateCachedApkIfCurrent(operationId)
             downloaded.delete()
             UpdateApkCache.metaFileFor(downloaded).delete()
             throw e
         }
-        UpdateState.saveApkPath(downloaded)
+        // Publishing the cache pointer is part of the same operation ownership: if this op was
+        // cancelled or replaced while verification ran, it must not overwrite the new pointer.
+        if (!UpdateState.publishApkPathIfCurrent(operationId, downloaded)) {
+            throw CancellationException("Install operation $operationId was cancelled before publishing cache pointer")
+        }
         Log.i(TAG, "op=$operationId downloaded and verified ${downloaded.length()} bytes")
         return downloaded
     }

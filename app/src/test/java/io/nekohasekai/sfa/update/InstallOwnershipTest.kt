@@ -365,6 +365,105 @@ class InstallOwnershipTest {
     }
 
     @Test
+    fun submittedReceivesSystemAbortedCallbackAsCancelledButUserCancelStaysRefused() {
+        val op1 = (claim() as UpdateState.InstallClaim.Claimed).operationId
+        assertTrue(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Committing))
+        assertTrue(UpdateState.recordSessionPrepared(op1, 505))
+        assertTrue(UpdateState.commitIfCurrent(op1, 505) {})
+        assertEquals(UpdateState.InstallStatus.Submitted, status())
+        // A client-initiated cancel is still refused and cannot turn Submitted into Cancelled.
+        assertFalse(UpdateState.cancelActiveInstall())
+        assertFalse(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Cancelled))
+        assertEquals(UpdateState.InstallStatus.Submitted, status())
+        assertFalse("non-terminal system callback status is ignored", UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Committing))
+        // The platform's own STATUS_FAILURE_ABORTED -> Cancelled is authoritative and accepted.
+        assertTrue(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Cancelled))
+        assertEquals(UpdateState.InstallStatus.Cancelled, status())
+        assertNull(journalRecord())
+        assertNull(UpdateState.pendingUserAction.value)
+
+        // Old operation ids remain stale after a new claim.
+        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        assertNotEquals(op1, op2)
+        assertFalse(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Success))
+        assertFalse(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Failed("late")))
+        assertEquals(UpdateState.InstallStatus.Downloading, status())
+        assertEquals(op2, UpdateState.activeOperationId.value)
+    }
+
+    @Test
+    fun systemAbortedCallbackFromPendingUserActionAlsoClearsPendingAndJournal() {
+        val op1 = (claim() as UpdateState.InstallClaim.Claimed).operationId
+        assertTrue(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Committing))
+        assertTrue(UpdateState.recordSessionPrepared(op1, 507))
+        assertTrue(UpdateState.commitIfCurrent(op1, 507) {})
+        assertTrue(UpdateState.setPendingUserAction(op1, 507, null))
+        assertEquals(UpdateState.InstallStatus.PendingUserAction, status())
+        assertEquals(InstallJournalPhase.PENDING_USER_ACTION, journalRecord()!!.phase)
+        assertTrue(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Cancelled))
+        assertEquals(UpdateState.InstallStatus.Cancelled, status())
+        assertNull(UpdateState.pendingUserAction.value)
+        assertNull(journalRecord())
+        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        assertNotEquals(op1, op2)
+        assertEquals(UpdateState.InstallStatus.Downloading, status())
+    }
+
+    @Test
+    fun oldValidationFinishingAfterNewCachePointerPublishCannotOverwriteOrClearIt() {
+        val persisted = mutableListOf<String>()
+        UpdateState.persistCachedApkPath = { persisted.add(it) }
+        val oldOp = (claim() as UpdateState.InstallClaim.Claimed).operationId
+        assertTrue(UpdateState.updateInstallStatus(oldOp, UpdateState.InstallStatus.Verifying))
+
+        // Deterministic interleaving: old op is cancelled while "verifying"; new op claims and
+        // publishes its own validated cache pointer.
+        assertTrue(UpdateState.cancelActiveInstall())
+        val newOp = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val newFile = File(dir, "new-validated-artifact.apk")
+        assertTrue(UpdateState.publishApkPathIfCurrent(newOp, newFile))
+        assertEquals(newFile, UpdateState.cachedApkFile.value)
+        assertEquals(listOf(newFile.absolutePath), persisted)
+
+        // Old verification finishes (success path) and tries to publish -> refused, no overwrite.
+        val oldFile = File(dir, "old-validated-artifact.apk")
+        assertFalse(UpdateState.publishApkPathIfCurrent(oldOp, oldFile))
+        assertEquals(newFile, UpdateState.cachedApkFile.value)
+        // Old verification fails -> its invalidation is refused, new pointer stays.
+        assertFalse(UpdateState.invalidateCachedApkIfCurrent(oldOp))
+        assertEquals(newFile, UpdateState.cachedApkFile.value)
+        assertEquals(listOf(newFile.absolutePath), persisted)
+        // Old result callbacks are stale too.
+        assertFalse(UpdateState.applySystemCallbackOutcome(oldOp, UpdateState.InstallStatus.Success))
+        assertFalse(UpdateState.updateInstallStatus(oldOp, UpdateState.InstallStatus.Failed("verified too late")))
+        assertEquals(UpdateState.InstallStatus.Downloading, status())
+
+        // The current owner can still invalidate its own pointer if its verification fails.
+        assertTrue(UpdateState.invalidateCachedApkIfCurrent(newOp))
+        assertNull(UpdateState.cachedApkFile.value)
+        assertEquals(listOf(newFile.absolutePath, ""), persisted)
+    }
+
+    @Test
+    fun cachePointerOwnedByAnotherOperationIsNotClearedByTheCurrentOperation() {
+        val oldOp = (claim() as UpdateState.InstallClaim.Claimed).operationId
+        val pointer = File(dir, "old-owners-validated.apk")
+        assertTrue(UpdateState.publishApkPathIfCurrent(oldOp, pointer))
+        assertTrue(UpdateState.cancelActiveInstall())
+        val newOp = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        assertFalse(
+            "a new op must not invalidate a pointer still owned by another operation",
+            UpdateState.invalidateCachedApkIfCurrent(newOp),
+        )
+        assertEquals(pointer, UpdateState.cachedApkFile.value)
+        val replacement = File(dir, "new-owners-validated.apk")
+        assertTrue(UpdateState.publishApkPathIfCurrent(newOp, replacement))
+        assertEquals(replacement, UpdateState.cachedApkFile.value)
+        assertTrue(UpdateState.invalidateCachedApkIfCurrent(newOp))
+        assertNull(UpdateState.cachedApkFile.value)
+    }
+
+    @Test
     fun corruptJournalIsTreatedAsUnknownRecoveryNotAsNoRecord() {
         for (bad in listOf("", "{broken", "{}", "{\"operationId\":\"\"}")) {
             journalFile.writeText(bad)

@@ -71,6 +71,14 @@ object RootInstaller {
                                     "Root install result unknown: binder transaction failed (${e.message})",
                                     e,
                                 )
+                            } catch (e: Exception) {
+                                // Server-side IllegalStateException messages carry the unknown
+                                // marker for post-commit timeout/interruption; plain failures
+                                // (pre-commit copy/commit error, explicit status failure) stay
+                                // ordinary and become a retryable Failed in the flow.
+                                val mapped = PrivilegedInstallResultPolicy.mapClientFailure(e)
+                                if (mapped is InstallResultUnknownException) throw mapped
+                                throw e
                             }
                         }
                     } catch (e: InstallResultUnknownException) {

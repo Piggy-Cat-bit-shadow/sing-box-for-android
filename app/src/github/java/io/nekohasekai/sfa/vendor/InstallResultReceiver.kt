@@ -57,7 +57,7 @@ class InstallResultReceiver : BroadcastReceiver() {
                 }
                 if (confirmIntent == null || sessionId < 0) {
                     Log.e(TAG, "Missing package installer confirmation intent or session id (session=$sessionId)")
-                    UpdateState.updateInstallStatus(
+                    UpdateState.applySystemCallbackOutcome(
                         operationId,
                         UpdateState.InstallStatus.Failed("Missing package installer confirmation intent or session"),
                     )
@@ -78,15 +78,17 @@ class InstallResultReceiver : BroadcastReceiver() {
                 }
             }
             InstallCallbackPolicy.Outcome.Success -> {
-                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Success)
+                UpdateState.applySystemCallbackOutcome(operationId, UpdateState.InstallStatus.Success)
             }
             InstallCallbackPolicy.Outcome.Cancelled -> {
-                Log.d(TAG, "Installation cancelled by user")
-                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Cancelled)
+                // System STATUS_FAILURE_ABORTED is authoritative even from Submitted: this is not a
+                // client-side cancel and must not be refused by the canCancel policy.
+                Log.d(TAG, "Installation cancelled by system callback")
+                UpdateState.applySystemCallbackOutcome(operationId, UpdateState.InstallStatus.Cancelled)
             }
             is InstallCallbackPolicy.Outcome.Failed -> {
                 Log.e(TAG, "Installation failed: ${outcome.message}")
-                UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Failed(outcome.message))
+                UpdateState.applySystemCallbackOutcome(operationId, UpdateState.InstallStatus.Failed(outcome.message))
             }
         }
     }
