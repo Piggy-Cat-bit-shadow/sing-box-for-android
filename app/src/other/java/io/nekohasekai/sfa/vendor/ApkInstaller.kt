@@ -41,14 +41,14 @@ object ApkInstaller {
         apkFile: File,
         method: InstallMethod = getConfiguredMethod(),
         operationId: Long = UpdateState.activeOperationId.value,
-        silentUserAction: Boolean = false,
+        silentInstallEnabled: Boolean = false,
     ) {
         stopServiceIfRunning()
         when (method) {
             InstallMethod.SHIZUKU -> ShizukuInstaller.install(apkFile)
             InstallMethod.ROOT -> RootInstaller.install(apkFile)
             InstallMethod.PACKAGE_INSTALLER ->
-                SystemPackageInstaller.install(context, apkFile, operationId, silentUserAction)
+                SystemPackageInstaller.install(context, apkFile, operationId, silentInstallEnabled)
         }
     }
 

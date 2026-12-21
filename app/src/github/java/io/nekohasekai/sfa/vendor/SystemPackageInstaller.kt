@@ -37,7 +37,7 @@ object SystemPackageInstaller {
         context: Context,
         apkFile: File,
         operationId: Long,
-        silentUserAction: Boolean,
+        silentInstallEnabled: Boolean,
     ) {
         require(operationId != 0L) { "Installing requires an operation identity" }
         if (!canRequestPackageInstalls(context)) {
@@ -50,7 +50,12 @@ object SystemPackageInstaller {
         )
         params.setAppPackageName(context.packageName)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (silentUserAction && canSystemSilentInstall()) {
+            val tryWithoutUserAction = SystemInstallConfirmationPolicy.mayRequestWithoutUserAction(
+                silentInstallEnabled = silentInstallEnabled,
+                method = InstallMethod.PACKAGE_INSTALLER,
+                sdkInt = Build.VERSION.SDK_INT,
+            )
+            if (tryWithoutUserAction) {
                 try {
                     params.setRequireUserAction(
                         AndroidPackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED,

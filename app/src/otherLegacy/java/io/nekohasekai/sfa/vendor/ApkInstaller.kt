@@ -24,12 +24,12 @@ object ApkInstaller {
         apkFile: File,
         method: InstallMethod = getConfiguredMethod(),
         operationId: Long = io.nekohasekai.sfa.update.UpdateState.activeOperationId.value,
-        silentUserAction: Boolean = false,
+        silentInstallEnabled: Boolean = false,
     ) {
         when (method) {
             InstallMethod.ROOT -> RootInstaller.install(apkFile)
             InstallMethod.PACKAGE_INSTALLER ->
-                SystemPackageInstaller.install(context, apkFile, operationId, silentUserAction)
+                SystemPackageInstaller.install(context, apkFile, operationId, silentInstallEnabled)
             // The API 21 build does not link Shizuku. Selecting it must fail loudly instead of
             // silently turning into a Root install the user never chose.
             InstallMethod.SHIZUKU -> throw IllegalStateException("Shizuku is not supported in this build")

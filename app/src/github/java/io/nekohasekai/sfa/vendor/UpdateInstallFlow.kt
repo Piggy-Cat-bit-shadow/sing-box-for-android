@@ -90,7 +90,7 @@ object UpdateInstallFlow {
                     apkFile = apkFile,
                     method = method,
                     operationId = operationId,
-                    silentUserAction = silentEnabled && method == InstallMethod.PACKAGE_INSTALLER,
+                    silentInstallEnabled = silentEnabled,
                 )
 
                 when (method) {
