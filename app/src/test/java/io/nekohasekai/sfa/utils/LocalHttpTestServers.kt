@@ -222,6 +222,9 @@ class TestHttpProxy(
     /** Invoked after the request headers were read, BEFORE the Proxy-Authorization check. */
     @Volatile var beforeAuth: (() -> Unit)? = null
 
+    /** Invoked immediately after a 407 challenge response was written. */
+    @Volatile var onRejected: (() -> Unit)? = null
+
     /** Non-200 values make CONNECT fail with that HTTP status (explicit proxy rejection). */
     @Volatile var connectStatus: Int = 200
 
@@ -307,6 +310,7 @@ class TestHttpProxy(
                         "Proxy-Authenticate: Basic realm=\"s-a-test\"\r\nContent-Length: 0\r\nConnection: close\r\n",
                         "",
                     )
+                    onRejected?.invoke()
                     return
                 }
             }

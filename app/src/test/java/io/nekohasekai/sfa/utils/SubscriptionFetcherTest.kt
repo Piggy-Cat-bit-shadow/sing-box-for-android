@@ -1323,6 +1323,171 @@ class SubscriptionFetcherTest {
             )!!
         assertTrue(RuntimeInboundSelector.select(snapshotWith(two)) is RuntimeInboundSelector.Selection.Unavailable)
     }
+
+    // ---------------------------------------------------------------- fix3: generation gate before any write
+
+    @Test
+    fun httpsGenerationChangeBeforeConnectWriteAbortsBeforeAnyByteEvenIfNewListenerAcceptsOldPassword() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                val keystore = javaClass.getResourceAsStream("/sa-test-tls.p12") ?: error("sa-test-tls.p12 missing")
+                TlsRecordingServer(keystore).use { tls ->
+                    TestHttpProxy("alice", "old-pass").use { proxy ->
+                        val gen1 =
+                            snapshot(proxy.port, listOf(user("alice", "old-pass")), instanceId = "gen-1", activeRevision = "rev-1")
+                        val gen2 =
+                            snapshot(proxy.port, listOf(user("alice", "old-pass")), instanceId = "gen-2", activeRevision = "rev-2")
+                        val calls = java.util.concurrent.atomic.AtomicInteger()
+                        val provider: () -> RuntimeInboundSnapshot? = {
+                            if (calls.incrementAndGet() == 1) gen1 else gen2
+                        }
+                        val result =
+                            SubscriptionFetcher.fetch(
+                                "https://127.0.0.1:${tls.port}/before-connect-write",
+                                snapshot = provider,
+                                allowDirectFallback = true,
+                                clientConfig = { builder ->
+                                    builder.sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
+                                },
+                            )
+                        assertEquals("TLS-OK", result.content)
+                        assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                        assertEquals(0, direct.requests.get())
+                        // gen2 accepts the SAME old password, but the gen1 CONNECT was never written:
+                        // the listener saw only the gen2 retry's CONNECT and no 407 at all.
+                        assertEquals(listOf("CONNECT"), proxy.methods.toList())
+                        assertEquals(0, proxy.rejected407.get())
+                        assertEquals(1, proxy.authenticated.get())
+                        assertEquals(1, tls.requests.get())
+                        assertTrue(tls.headers.single().filterKeys { it == "proxy-authorization" }.isEmpty())
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun plainHttpGenerationChangeBetweenAdmissionCheckAndWriteIsStillCaughtByTheSocketGate() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy("alice", "old-pass", body = "NEW-GEN-RESPONSE").use { proxy ->
+                    val gen1 =
+                        snapshot(proxy.port, listOf(user("alice", "old-pass")), instanceId = "gen-1", activeRevision = "rev-1")
+                    val gen2 =
+                        snapshot(proxy.port, listOf(user("alice", "old-pass")), instanceId = "gen-2", activeRevision = "rev-2")
+                    val calls = java.util.concurrent.atomic.AtomicInteger()
+                    // call 1 = loop snapshot, call 2 = network interceptor (still gen1), call 3 = the
+                    // first socket write gate -> gen2: the interceptor check already passed, so only
+                    // the pre-write socket gate can stop the old-generation HTTP request.
+                    val provider: () -> RuntimeInboundSnapshot? = {
+                        if (calls.incrementAndGet() <= 2) gen1 else gen2
+                    }
+                    val result =
+                        SubscriptionFetcher.fetch(
+                            direct.url,
+                            snapshot = provider,
+                            allowDirectFallback = true,
+                        )
+                    assertEquals("NEW-GEN-RESPONSE", result.content)
+                    assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                    assertEquals(0, direct.requests.get())
+                    // Exactly one request reached the proxy (the gen2 retry); the admission-passed
+                    // gen1 request was aborted before its first byte was written.
+                    assertEquals(1, proxy.requests.get())
+                    assertEquals(1, proxy.authenticated.get())
+                    assertEquals(1, proxy.rejected407.get())
+                }
+            }
+        }
+
+    @Test
+    fun proxyChallengeGenerationChangeNeverSendsTheOldCredentialToTheNewListener() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy("alice", "old-pass").use { proxy ->
+                    val gen1 =
+                        snapshot(proxy.port, listOf(user("alice", "old-pass")), instanceId = "gen-1", activeRevision = "rev-1")
+                    val gen2 =
+                        snapshot(proxy.port, listOf(user("alice", "new-pass")), instanceId = "gen-2", activeRevision = "rev-2")
+                    val state = java.util.concurrent.atomic.AtomicReference(gen1)
+                    // Flip after the first 407 challenge was written: the credential-bearing retry
+                    // must NOT send the old password to the new listener.
+                    proxy.onRejected = {
+                        if (proxy.rejected407.get() == 1) {
+                            state.set(gen2)
+                            proxy.expectedPassword = "new-pass"
+                        }
+                    }
+                    val result =
+                        SubscriptionFetcher.fetch(
+                            direct.url,
+                            snapshot = { state.get() },
+                            allowDirectFallback = true,
+                        )
+                    assertEquals("PROXY-BODY", result.content)
+                    assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                    assertEquals(0, direct.requests.get())
+                    assertEquals(2, proxy.rejected407.get())
+                    assertEquals(1, proxy.authenticated.get())
+                    assertEquals(1, proxy.requests.get())
+                    val oldPassHeader =
+                        "Basic " + java.util.Base64.getEncoder().encodeToString("alice:old-pass".toByteArray())
+                    assertTrue(
+                        "old credential was sent to the new listener: ${proxy.proxyAuthorizationValues}",
+                        proxy.proxyAuthorizationValues.none { it == oldPassHeader },
+                    )
+                }
+            }
+        }
+
+    @Test
+    fun generationRetryWindowWithoutAStartedInstanceNeverFallsBackToNoProxy() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                val gen1 = snapshot(closedPort(), listOf(user()), instanceId = "gen-1", activeRevision = "rev-1")
+                val calls = java.util.concurrent.atomic.AtomicInteger()
+                val provider: () -> RuntimeInboundSnapshot? = {
+                    if (calls.incrementAndGet() == 1) gen1 else null
+                }
+                val error = failure(direct.url, provider, allowDirectFallback = true)
+                assertEquals(SubscriptionFetcher.FailureKind.CONFIG_CHANGED, error.kind)
+                assertTrue(error.message!!.contains("temporarily unavailable"))
+                assertEquals(0, direct.requests.get())
+            }
+        }
+
+    @Test
+    fun generationRetryWindowWithEmptyInboundsNeverFallsBackToNoProxy() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                val gen1 = snapshot(closedPort(), listOf(user()), instanceId = "gen-1", activeRevision = "rev-1")
+                val emptyGen = RuntimeInboundSnapshot("gen-2", "rev-2", emptyList(), "kernel")
+                val calls = java.util.concurrent.atomic.AtomicInteger()
+                val provider: () -> RuntimeInboundSnapshot? = {
+                    if (calls.incrementAndGet() == 1) gen1 else emptyGen
+                }
+                val error = failure(direct.url, provider, allowDirectFallback = true)
+                assertEquals(SubscriptionFetcher.FailureKind.CONFIG_CHANGED, error.kind)
+                assertEquals(0, direct.requests.get())
+            }
+        }
+
+    @Test
+    fun admissionGateSeeingNoStartedInstanceDuringRetryNeverFallsBackToNoProxy() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy().use { proxy ->
+                    val gen1 = snapshot(proxy.port, emptyList(), instanceId = "gen-1", activeRevision = "rev-1")
+                    val calls = java.util.concurrent.atomic.AtomicInteger()
+                    val provider: () -> RuntimeInboundSnapshot? = {
+                        if (calls.incrementAndGet() == 1) gen1 else null
+                    }
+                    val error = failure(direct.url, provider, allowDirectFallback = true)
+                    assertEquals(SubscriptionFetcher.FailureKind.CONFIG_CHANGED, error.kind)
+                    assertEquals(0, direct.requests.get())
+                    assertEquals(0, proxy.requests.get())
+                }
+            }
+        }
 }
 
 /** Reflection fakes for AppRuntimeProxySource.resolve: public classes/methods like CommandServer. */
