@@ -675,6 +675,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
         if (::commandServer.isInitialized) {
             ActiveCoreRuntime.detachCommandServer(commandServer)
         }
+        ActiveCoreRuntime.clearAppliedProfile()
         idleModeScope.cancel()
         binder.close()
     }

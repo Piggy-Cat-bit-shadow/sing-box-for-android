@@ -105,17 +105,44 @@ object ActiveCoreRuntime {
 object SubscriptionInboundParser {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    fun parseKernelSnapshot(document: String): RuntimeInboundSnapshot? {
+    const val KERNEL_SNAPSHOT_API_VERSION = 1
+
+    /**
+     * Parses the kernel runtime snapshot strictly. Throws [RuntimeSnapshotException] for anything
+     * the client cannot trust (not JSON, supported != true, unknown/missing apiVersion, malformed
+     * fields): such an answer must be reported, never silently replaced by the receipt snapshot.
+     *
+     * A valid document may have an empty instanceId (no STARTED instance) or empty inbounds (the
+     * running instance has no HTTP/Mixed inbound). Both are authoritative answers.
+     */
+    fun parseKernelSnapshot(document: String): RuntimeInboundSnapshot {
         val root =
-            runCatching { json.parseToJsonElement(document) as? JsonObject }.getOrNull()
-                ?: return null
+            try {
+                json.parseToJsonElement(document) as? JsonObject
+            } catch (_: Exception) {
+                null
+            } ?: throw RuntimeSnapshotException("kernel runtime inbound snapshot is not a JSON object")
         val supported = (root["supported"] as? JsonPrimitive)?.booleanOrNull ?: false
-        if (!supported) return null
+        if (!supported) {
+            throw RuntimeSnapshotException("kernel runtime inbound snapshot is unsupported (supported=false)")
+        }
+        val apiVersion = (root["apiVersion"] as? JsonPrimitive)?.intOrNull
+        if (apiVersion != KERNEL_SNAPSHOT_API_VERSION) {
+            throw RuntimeSnapshotException(
+                "unsupported kernel runtime inbound snapshot apiVersion=${apiVersion ?: "missing"} " +
+                    "(client supports $KERNEL_SNAPSHOT_API_VERSION)",
+            )
+        }
         val instanceId = (root["instanceId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val activeRevision = (root["activeRevision"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val rawInbounds = root["inbounds"]
+        if (rawInbounds != null && rawInbounds !is JsonArray) {
+            throw RuntimeSnapshotException("kernel runtime inbound snapshot has a malformed inbounds field")
+        }
         val inbounds =
-            (root["inbounds"] as? JsonArray).orEmpty().mapNotNull { element ->
-                val item = element as? JsonObject ?: return@mapNotNull null
+            (rawInbounds as? JsonArray).orEmpty().mapNotNull { element ->
+                val item = element as? JsonObject
+                    ?: throw RuntimeSnapshotException("kernel runtime inbound snapshot has a malformed inbound entry")
                 val type = (item["type"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase()
                 if (type != "http" && type != "mixed") return@mapNotNull null
                 RuntimeInbound(
@@ -136,6 +163,11 @@ object SubscriptionInboundParser {
                                 password = (objectUser["password"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                             )
                         },
+                    // Missing capability is NOT assumed: it must be reported as unavailable by the
+                    // selector (`no-http1`), because HTTP/2-only inbounds cannot answer HTTP/1.1
+                    // proxy requests or CONNECT.
+                    httpVersions =
+                        (item["httpVersions"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.intOrNull },
                 )
             }
         return RuntimeInboundSnapshot(instanceId, activeRevision, inbounds, "kernel")
@@ -174,13 +206,15 @@ object SubscriptionInboundParser {
                     is JsonPrimitive -> setOfNotNull(version.intOrNull)
                     else -> null
                 }
-            val network =
+            // mixed always serves HTTP/1.x + SOCKS; an http inbound's `version` list is its HTTP
+            // capability (default [1,2]; version [2] is HTTP/2-only = no HTTP/1.1 CONNECT proxy).
+            val httpVersions =
                 if (type == "mixed") {
-                    listOf("tcp")
-                } else if (versions == null || versions.contains(1) || versions.contains(2)) {
-                    listOf("tcp")
+                    listOf(1, 2)
+                } else if (versions == null) {
+                    listOf(1, 2)
                 } else {
-                    emptyList() // HTTP/3 only: no TCP listener to speak HTTP proxy over
+                    versions.sorted()
                 }
             result +=
                 RuntimeInbound(
@@ -189,9 +223,10 @@ object SubscriptionInboundParser {
                     listen = listen,
                     addresses = loopbackCandidates(listen),
                     port = port,
-                    network = network,
+                    network = listOf("tcp"),
                     tls = tls,
                     users = users,
+                    httpVersions = httpVersions,
                 )
         }
         return result
@@ -287,8 +322,15 @@ object SubscriptionInboundParser {
  *
  *  1. `CommandServer.runningInboundsSnapshot()` (lead's additive kernel API; called reflectively so
  *     this client still compiles and runs against an old AAR without that Java method). A supported
- *     answer is authoritative: empty instanceId means no running core -> null.
- *  2. Old core / method unavailable: the receipt-confirmed applied document snapshot.
+ *     answer is authoritative: empty instanceId means no running core -> null; an empty inbounds
+ *     array stays an empty list (the selector reports it as unavailable).
+ *  2. ONLY when the Java method genuinely does not exist (old AAR): the receipt-confirmed applied
+ *     document snapshot.
+ *
+ * If the method exists but invocation fails, the document is not JSON, `supported != true`, the
+ * `apiVersion` is not 1, or the schema is malformed, a [RuntimeSnapshotException] is thrown. The
+ * fetcher reports that as RUNTIME_UNAVAILABLE - it must not silently fall back to an older
+ * receipt snapshot (which could route through an endpoint the core is no longer serving).
  *
  * The UI selection, the disk file of the selected profile, a default port or the mere existence of
  * a command socket are never consulted.
@@ -296,31 +338,43 @@ object SubscriptionInboundParser {
 object AppRuntimeProxySource {
     private const val KERNEL_METHOD = "runningInboundsSnapshot"
 
-    fun current(): RuntimeInboundSnapshot? {
-        val server = ActiveCoreRuntime.commandServer()
-        if (server != null) {
-            val document = invokeKernelSnapshot(server)
-            if (document != null) {
-                val parsed = SubscriptionInboundParser.parseKernelSnapshot(document)
-                if (parsed != null) {
-                    return parsed.takeIf { it.instanceId.isNotEmpty() }
-                }
-            }
-        }
-        val applied = ActiveCoreRuntime.appliedProfile() ?: return null
-        val inbounds = SubscriptionInboundParser.inboundsFromContent(applied.content) ?: return null
-        return RuntimeInboundSnapshot(applied.instanceId, applied.activeRevision, inbounds, "applied-profile")
-    }
+    fun current(): RuntimeInboundSnapshot? =
+        resolve(ActiveCoreRuntime.commandServer(), ActiveCoreRuntime.appliedProfile())
 
-    private fun invokeKernelSnapshot(server: CommandServer): String? {
-        return try {
+    /** [server] is Any? so the compatibility rules can be unit-tested with a plain fake object. */
+    internal fun resolve(server: Any?, applied: ActiveCoreRuntime.AppliedProfile?): RuntimeInboundSnapshot? {
+        if (server != null) {
             val method =
                 server.javaClass.methods.firstOrNull {
                     it.name == KERNEL_METHOD && it.parameterCount == 0
-                } ?: return null
-            method.invoke(server) as? String
-        } catch (_: Throwable) {
-            null
+                }
+            if (method != null) {
+                val document =
+                    try {
+                        method.invoke(server) as? String
+                            ?: throw RuntimeSnapshotException("kernel runtime inbound snapshot returned no document")
+                    } catch (e: java.lang.reflect.InvocationTargetException) {
+                        val cause = e.targetException ?: e
+                        throw RuntimeSnapshotException(
+                            "kernel runtime inbound snapshot failed: ${cause.javaClass.simpleName}: ${cause.message.orEmpty()}".trim(),
+                        )
+                    } catch (e: RuntimeSnapshotException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        throw RuntimeSnapshotException(
+                            "kernel runtime inbound snapshot failed: ${e.javaClass.simpleName}: ${e.message.orEmpty()}".trim(),
+                        )
+                    }
+                val snapshot = SubscriptionInboundParser.parseKernelSnapshot(document)
+                // Authoritative: no STARTED instance means there is no proxy, not "ask the old snapshot".
+                return snapshot.takeIf { it.instanceId.isNotEmpty() }
+            }
+            // method == null: genuinely missing on an old AAR -> the receipt snapshot may answer.
         }
+        applied ?: return null
+        val inbounds =
+            SubscriptionInboundParser.inboundsFromContent(applied.content)
+                ?: throw RuntimeSnapshotException("the confirmed applied profile document cannot be parsed")
+        return RuntimeInboundSnapshot(applied.instanceId, applied.activeRevision, inbounds, "applied-profile")
     }
 }

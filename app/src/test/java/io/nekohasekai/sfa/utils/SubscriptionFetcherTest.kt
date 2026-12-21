@@ -1,4 +1,4 @@
-﻿package io.nekohasekai.sfa.utils
+package io.nekohasekai.sfa.utils
 
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -211,6 +211,55 @@ class SubscriptionFetcherTest {
             )!!
         val selection = RuntimeInboundSelector.select(snapshotWith(inbounds))
         assertTrue(selection is RuntimeInboundSelector.Selection.Unavailable)
+        assertTrue((selection as RuntimeInboundSelector.Selection.Unavailable).reason.contains("no-http1"))
+    }
+
+    @Test
+    fun h2OnlyInboundIsUnavailableBecauseThereIsNoHttp11ConnectProxy() {
+        val fromDocument =
+            SubscriptionInboundParser.inboundsFromContent(
+                """{"inbounds":[{"type":"http","tag":"h2","listen":"127.0.0.1","listen_port":8443,"version":[2]}]}""",
+            )!!
+        val a = RuntimeInboundSelector.select(snapshotWith(fromDocument))
+        assertTrue(a is RuntimeInboundSelector.Selection.Unavailable)
+        assertTrue((a as RuntimeInboundSelector.Selection.Unavailable).reason.contains("no-http1"))
+
+        val fromKernel =
+            SubscriptionInboundParser.parseKernelSnapshot(
+                """{"supported":true,"apiVersion":1,"instanceId":"i","activeRevision":"r",
+                   "inbounds":[{"tag":"h2","type":"http","listen":"127.0.0.1","addresses":["127.0.0.1"],
+                     "port":8443,"network":["tcp"],"tls":false,"httpVersions":[2],"users":[]}]}""",
+            )
+        val b = RuntimeInboundSelector.select(fromKernel)
+        assertTrue(b is RuntimeInboundSelector.Selection.Unavailable)
+        assertTrue((b as RuntimeInboundSelector.Selection.Unavailable).reason.contains("no-http1"))
+    }
+
+    @Test
+    fun missingHttpVersionsIsUnavailableNotAssumedToBeHttp11() {
+        val parsed =
+            SubscriptionInboundParser.parseKernelSnapshot(
+                """{"supported":true,"apiVersion":1,"instanceId":"i","activeRevision":"r",
+                   "inbounds":[{"tag":"old","type":"mixed","listen":"127.0.0.1","addresses":["127.0.0.1"],
+                     "port":2080,"network":["tcp"],"tls":false,"users":[]}]}""",
+            )
+        val selection = RuntimeInboundSelector.select(parsed)
+        assertTrue(selection is RuntimeInboundSelector.Selection.Unavailable)
+        assertTrue((selection as RuntimeInboundSelector.Selection.Unavailable).reason.contains("no-http1"))
+    }
+
+    @Test
+    fun ipv6OnlyKernelAddressIsDialledAsIpv6NotGuessedAsIpv4() {
+        val parsed =
+            SubscriptionInboundParser.parseKernelSnapshot(
+                """{"supported":true,"apiVersion":1,"instanceId":"i","activeRevision":"r",
+                   "inbounds":[{"tag":"v6","type":"mixed","listen":"::","addresses":["::1"],
+                     "port":2080,"network":["tcp"],"tls":false,"httpVersions":[1,2],"users":[]}]}""",
+            )
+        val endpoint =
+            (RuntimeInboundSelector.select(parsed) as RuntimeInboundSelector.Selection.Selected).endpoint
+        assertEquals("::1", endpoint.host)
+        assertEquals("[::1]:2080", endpoint.label.substringAfter(" "))
     }
 
     @Test
@@ -240,10 +289,10 @@ class SubscriptionFetcherTest {
             """
             {"supported":true,"apiVersion":1,"instanceId":"i-9","activeRevision":"r-9",
              "inbounds":[{"tag":"http-in","type":"http","listen":"0.0.0.0","addresses":["127.0.0.1"],
-               "port":7890,"network":["tcp"],"tls":false,
+               "port":7890,"network":["tcp"],"tls":false,"httpVersions":[1,2],
                "users":[{"username":"u","password":"p"}]}]}
             """.trimIndent()
-        val parsed = SubscriptionInboundParser.parseKernelSnapshot(document)!!
+        val parsed = SubscriptionInboundParser.parseKernelSnapshot(document)
         assertEquals("i-9", parsed.instanceId)
         assertEquals("r-9", parsed.activeRevision)
         assertEquals("kernel", parsed.source)
@@ -256,10 +305,68 @@ class SubscriptionFetcherTest {
     }
 
     @Test
-    fun unsupportedKernelDocumentIsRejectedSoTheFallbackCanAnswer() {
-        assertNull(SubscriptionInboundParser.parseKernelSnapshot("""{"supported":false,"apiVersion":1}"""))
-        assertNull(SubscriptionInboundParser.parseKernelSnapshot("not json"))
-        assertNull(SubscriptionInboundParser.parseKernelSnapshot("""{"supported":true,"instanceId":"","activeRevision":"","inbounds":[]}""")?.takeIf { it.instanceId.isNotEmpty() })
+    fun kernelDocumentSchemaErrorsAreRuntimeSnapshotExceptions() {
+        val badDocuments =
+            listOf(
+                """{"supported":false,"apiVersion":1,"instanceId":"","activeRevision":"","inbounds":[]}""",
+                "not json",
+                """{"supported":true,"instanceId":"i","activeRevision":"r","inbounds":[]}""",
+                """{"supported":true,"apiVersion":2,"instanceId":"i","activeRevision":"r","inbounds":[]}""",
+                """{"supported":true,"apiVersion":1,"instanceId":"i","activeRevision":"r","inbounds":"nope"}""",
+                """{"supported":true,"apiVersion":1,"instanceId":"i","activeRevision":"r","inbounds":[42]}""",
+                "[]",
+            )
+        for (document in badDocuments) {
+            var threw = false
+            try {
+                SubscriptionInboundParser.parseKernelSnapshot(document)
+            } catch (e: RuntimeSnapshotException) {
+                threw = true
+                assertTrue(e.message!!.isNotBlank())
+            }
+            assertTrue("schema rejection expected for $document", threw)
+        }
+        val empty =
+            SubscriptionInboundParser.parseKernelSnapshot(
+                """{"supported":true,"apiVersion":1,"instanceId":"","activeRevision":"","inbounds":[]}""",
+            )
+        assertEquals("", empty.instanceId)
+        assertTrue(empty.inbounds.isEmpty())
+        assertTrue(RuntimeInboundSelector.select(empty) is RuntimeInboundSelector.Selection.Unavailable)
+    }
+
+    @Test
+    fun credentialBearingDataClassesRedactPasswordsInToString() {
+        val inbound = snapshot(2080, listOf(user("alice", "top-secret-password"))).inbounds.single()
+        val snap = snapshot(2080, listOf(user("alice", "top-secret-password")))
+        val endpoint =
+            (RuntimeInboundSelector.select(snap) as RuntimeInboundSelector.Selection.Selected).endpoint
+        for (text in listOf(inbound.toString(), snap.toString(), endpoint.toString())) {
+            assertTrue(text.contains("alice") || !text.contains("password"))
+            assertTrue("password leaked in $text", !text.contains("top-secret-password"))
+        }
+    }
+
+    @Test
+    fun firstValidUserInDeclaredOrderIsChosenDeterministicallyForAuthUserRouting() {
+        val alice = user("alice", "a-pass")
+        val bob = user("bob", "b-pass")
+        val ab = snapshot(2080, listOf(alice, bob))
+        val ba = snapshot(2080, listOf(bob, alice))
+        assertEquals(
+            "alice",
+            (RuntimeInboundSelector.select(ab) as RuntimeInboundSelector.Selection.Selected).endpoint.username,
+        )
+        assertEquals(
+            "bob",
+            (RuntimeInboundSelector.select(ba) as RuntimeInboundSelector.Selection.Selected).endpoint.username,
+        )
+        // A user with a blank name is not a credential; the next valid user is chosen.
+        val blankFirst = snapshot(2080, listOf(RuntimeInboundUser("", "x"), bob))
+        assertEquals(
+            "bob",
+            (RuntimeInboundSelector.select(blankFirst) as RuntimeInboundSelector.Selection.Selected).endpoint.username,
+        )
     }
 
     // ---------------------------------------------------------------- real proxy traffic
@@ -353,11 +460,12 @@ class SubscriptionFetcherTest {
                     )
                 assertEquals("DIRECT-BODY", result.content)
                 assertEquals(SubscriptionFetcher.UsedRoute.DIRECT_FALLBACK, result.route)
-                assertEquals("direct", result.routeLabel)
+                assertEquals("without-subscription-proxy", result.routeLabel)
                 assertNotNull(result.fallbackReason)
-                assertTrue(result.fallbackReason!!.contains("failed"))
+                assertTrue(result.fallbackReason!!.contains("unreachable"))
                 assertNotNull(result.notice)
-                assertTrue(result.notice!!.contains("directly"))
+                assertTrue(result.notice!!.contains("without the subscription proxy"))
+                assertTrue(!result.notice!!.contains("bypass", ignoreCase = true))
                 assertEquals(1, result.proxyFailures)
                 assertEquals(1, result.directAttempts)
                 assertEquals(1, direct.requests.get())
@@ -425,22 +533,47 @@ class SubscriptionFetcherTest {
         }
 
     @Test
-    fun proxyDroppingTheConnectionFallsBackOnlyOnce() =
+    fun proxyDroppingTheConnectionAfterAcceptIsTerminalAndNeverFallsBack() =
         runBlocking {
             CountingHttpServer().use { direct ->
                 TestHttpProxy(mode = TestHttpProxy.Mode.CLOSE).use { proxy ->
                     val snap = snapshot(proxy.port)
-                    val result =
-                        SubscriptionFetcher.fetch(
-                            direct.url,
-                            snapshot = { snap },
-                            allowDirectFallback = true,
-                        )
-                    assertEquals(SubscriptionFetcher.UsedRoute.DIRECT_FALLBACK, result.route)
-                    assertEquals(1, direct.requests.get())
+                    // The TCP connection to the proxy came up, so this is NOT "proxy unreachable":
+                    // a reachable proxy that drops the connection is a terminal protocol failure.
+                    val error = failure(direct.url, { snap }, allowDirectFallback = true)
+                    assertEquals(SubscriptionFetcher.FailureKind.PROXY_PROTOCOL, error.kind)
+                    assertEquals(0, direct.requests.get())
                     assertEquals(1, proxy.accepted.get())
-                    assertEquals(1, result.proxyFailures)
-                    assertEquals(1, result.directAttempts)
+                }
+            }
+        }
+
+    @Test
+    fun malformedProxyResponseIsTerminalAndNeverFallsBack() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy(mode = TestHttpProxy.Mode.GARBAGE).use { proxy ->
+                    val snap = snapshot(proxy.port)
+                    val error = failure(direct.url, { snap }, allowDirectFallback = true)
+                    assertEquals(SubscriptionFetcher.FailureKind.TARGET_PROTOCOL, error.kind)
+                    assertEquals(0, direct.requests.get())
+                }
+            }
+        }
+
+    @Test
+    fun redirectLoopIsTerminalAndNeverFallsBack() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy().use { proxy ->
+                    proxy.redirectTo = "http://loop.invalid/loop"
+                    val snap = snapshot(proxy.port)
+                    val error = failure(direct.url, { snap }, allowDirectFallback = true)
+                    // OkHttp fails after its redirect budget with ProtocolException; that is a
+                    // target-side protocol failure, terminal, with no fallback request.
+                    assertEquals(SubscriptionFetcher.FailureKind.TARGET_PROTOCOL, error.kind)
+                    assertEquals(0, direct.requests.get())
+                    assertTrue(error.message!!.contains("follow-up", ignoreCase = true))
                 }
             }
         }
@@ -644,4 +777,414 @@ class SubscriptionFetcherTest {
         assertEquals("u", snapshot.inbounds.single().users.single().username)
         ActiveCoreRuntime.clearAll()
     }
+
+    // ---------------------------------------------------------------- runtime source compatibility rules
+
+    @Test
+    fun appRuntimeSourceUsesKernelSnapshotWhenTheMethodExists() {
+        val applied = ActiveCoreRuntime.AppliedProfile("a-1", "ar-1", """{"inbounds":[]}""")
+        val doc =
+            """{"supported":true,"apiVersion":1,"instanceId":"k-1","activeRevision":"kr-1",
+               "inbounds":[{"tag":"m","type":"mixed","listen":"127.0.0.1","addresses":["127.0.0.1"],
+                 "port":2080,"network":["tcp"],"tls":false,"httpVersions":[1,2],
+                 "users":[{"username":"u","password":"p"}]}]}"""
+        val resolved = AppRuntimeProxySource.resolve(SaFakeSnapshotServer { doc }, applied)!!
+        assertEquals("kernel", resolved.source)
+        assertEquals("k-1", resolved.instanceId)
+        assertEquals(2080, resolved.inbounds.single().port)
+    }
+
+    @Test
+    fun appRuntimeSourceFallsBackToReceiptOnlyWhenTheMethodIsMissing() {
+        val content = """{"inbounds":[{"type":"mixed","tag":"m","listen":"127.0.0.1","listen_port":2080}]}"""
+        val applied = ActiveCoreRuntime.AppliedProfile("a-1", ProfileApply.revisionOf(content), content)
+        val resolved = AppRuntimeProxySource.resolve(SaNoSnapshotMethod(), applied)!!
+        assertEquals("applied-profile", resolved.source)
+        assertEquals("a-1", resolved.instanceId)
+        assertEquals(2080, resolved.inbounds.single().port)
+    }
+
+    @Test
+    fun appRuntimeSourceTreatsKernelFailureOrBadSchemaAsExplicitErrorNotFallback() {
+        val applied = ActiveCoreRuntime.AppliedProfile("a-1", "ar-1", """{"inbounds":[]}""")
+        val servers =
+            listOf(
+                SaFakeSnapshotServer { throw IllegalStateException("kernel invocation exploded") },
+                SaFakeSnapshotServer { "not json" },
+                SaFakeSnapshotServer { """{"supported":false,"apiVersion":1,"inbounds":[]}""" },
+                SaFakeSnapshotServer { """{"supported":true,"apiVersion":2,"inbounds":[]}""" },
+                SaFakeSnapshotServer { """{"supported":true,"instanceId":"k","activeRevision":"r"}""" },
+                SaFakeSnapshotServer { """{"supported":true,"apiVersion":1,"inbounds":[42]}""" },
+            )
+        for (server in servers) {
+            var threw = false
+            try {
+                AppRuntimeProxySource.resolve(server, applied)
+            } catch (e: RuntimeSnapshotException) {
+                threw = true
+                assertTrue(e.message!!.isNotBlank())
+            }
+            assertTrue("RuntimeSnapshotException expected instead of a receipt fallback", threw)
+        }
+    }
+
+    @Test
+    fun appRuntimeSourceEmptyInstanceIdMeansNoRunningCoreEvenWithAnAppliedProfile() {
+        val applied = ActiveCoreRuntime.AppliedProfile("a-1", "ar-1", """{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":2080}]}""")
+        val doc = """{"supported":true,"apiVersion":1,"instanceId":"","activeRevision":"","inbounds":[]}"""
+        assertNull(AppRuntimeProxySource.resolve(SaFakeSnapshotServer { doc }, applied))
+    }
+
+    @Test
+    fun appRuntimeSourceEmptyInboundsIsAuthoritativeNotAReceiptFallback() {
+        val applied = ActiveCoreRuntime.AppliedProfile("a-1", "ar-1", """{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":2080}]}""")
+        val doc = """{"supported":true,"apiVersion":1,"instanceId":"k-1","activeRevision":"kr-1","inbounds":[]}"""
+        val resolved = AppRuntimeProxySource.resolve(SaFakeSnapshotServer { doc }, applied)!!
+        assertEquals("kernel", resolved.source)
+        assertTrue(resolved.inbounds.isEmpty())
+        assertTrue(RuntimeInboundSelector.select(resolved) is RuntimeInboundSelector.Selection.Unavailable)
+    }
+
+    @Test
+    fun runtimeSnapshotSchemaFailureDuringFetchIsTerminalNotAFallback() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                val error =
+                    failure(
+                        direct.url,
+                        { throw RuntimeSnapshotException("unsupported kernel runtime inbound snapshot apiVersion=2") },
+                        allowDirectFallback = true,
+                    )
+                assertEquals(SubscriptionFetcher.FailureKind.RUNTIME_UNAVAILABLE, error.kind)
+                assertEquals(0, direct.requests.get())
+            }
+        }
+
+    // ---------------------------------------------------------------- tightened classification
+
+    @Test
+    fun httpsConnectRejectionWithAnExplicitStatusIsTerminalAndNeverFallsBack() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy("alice", "s3cret").use { proxy ->
+                    proxy.connectStatus = 403
+                    val snap = snapshot(proxy.port, listOf(user()))
+                    val error = failure("https://127.0.0.1:443/probe", { snap }, allowDirectFallback = true)
+                    assertEquals(SubscriptionFetcher.FailureKind.PROXY_CONNECT_REJECTED, error.kind)
+                    assertTrue(error.message!!.contains("403"))
+                    assertEquals(0, direct.requests.get())
+                    assertTrue(proxy.methods.contains("CONNECT"))
+                }
+            }
+        }
+
+    @Test
+    fun bodyReadInterruptionAfter200IsTerminalAndNeverFallsBack() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy("alice", "s3cret", mode = TestHttpProxy.Mode.TRUNCATE_BODY).use { proxy ->
+                    val snap = snapshot(proxy.port, listOf(user()))
+                    val error = failure(direct.url, { snap }, allowDirectFallback = true)
+                    assertEquals(SubscriptionFetcher.FailureKind.TARGET_READ, error.kind)
+                    assertTrue(error.message!!.contains("response", ignoreCase = true))
+                    assertEquals(0, direct.requests.get())
+                    assertEquals(1, proxy.requests.get())
+                }
+            }
+        }
+
+    @Test
+    fun cancellationDuringBodyReadCancelsAndNeverFallsBack() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy("alice", "s3cret", mode = TestHttpProxy.Mode.HANG_BODY).use { proxy ->
+                    val snap = snapshot(proxy.port, listOf(user()))
+                    var caught: Throwable? = null
+                    val job =
+                        launch {
+                            try {
+                                SubscriptionFetcher.fetch(
+                                    direct.url,
+                                    snapshot = { snap },
+                                    allowDirectFallback = true,
+                                )
+                            } catch (e: Throwable) {
+                                caught = e
+                            }
+                        }
+                    withTimeout(5_000) {
+                        while (proxy.requests.get() == 0) delay(10)
+                    }
+                    // Let OkHttp receive the 200 headers and start reading the stalled body.
+                    delay(250)
+                    job.cancel()
+                    withTimeout(2_000) { job.join() }
+                    delay(150)
+                    assertTrue(job.isCancelled)
+                    assertEquals(0, direct.requests.get())
+                    assertEquals(1, proxy.authenticated.get())
+                    assertTrue(caught == null || caught is CancellationException)
+                }
+            }
+        }
+
+    // ---------------------------------------------------------------- generation covers the request
+
+    @Test
+    fun samePortGenerationChangeWithNewPasswordDiscardsTheOldResponse() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy("alice", "old-pass").use { proxy ->
+                    val gen1 =
+                        snapshot(proxy.port, listOf(user("alice", "old-pass")), instanceId = "gen-1", activeRevision = "rev-1")
+                    val gen2 =
+                        snapshot(proxy.port, listOf(user("alice", "new-pass")), instanceId = "gen-2", activeRevision = "rev-2")
+                    val state = java.util.concurrent.atomic.AtomicReference(gen1)
+                    proxy.bodyFor = { count -> if (count == 1) "OLD-GEN-RESPONSE" else "NEW-GEN-RESPONSE" }
+                    proxy.onRequest = {
+                        if (proxy.authenticated.get() == 1) {
+                            // same port, same tag/type: only the password and the generation changed
+                            state.set(gen2)
+                            proxy.expectedPassword = "new-pass"
+                        }
+                    }
+                    val result =
+                        SubscriptionFetcher.fetch(
+                            direct.url,
+                            snapshot = { state.get() },
+                            allowDirectFallback = true,
+                        )
+                    assertEquals("NEW-GEN-RESPONSE", result.content)
+                    assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                    assertEquals(2, proxy.authenticated.get())
+                    assertEquals(0, direct.requests.get())
+                }
+            }
+        }
+
+    @Test
+    fun samePortGenerationChangeWithNewRouteDiscardsTheOldResponse() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                TestHttpProxy("alice", "s3cret").use { proxy ->
+                    val gen1 =
+                        snapshot(proxy.port, listOf(user()), instanceId = "gen-1", activeRevision = "rev-1")
+                    val gen2 =
+                        snapshot(proxy.port, listOf(user()), instanceId = "gen-2", activeRevision = "rev-2")
+                    val state = java.util.concurrent.atomic.AtomicReference(gen1)
+                    proxy.bodyFor = { count -> if (count == 1) "OLD-ROUTE-RESPONSE" else "NEW-ROUTE-RESPONSE" }
+                    proxy.onRequest = {
+                        if (proxy.authenticated.get() == 1) {
+                            // same port and same credential: the new generation's route rule sends
+                            // the request elsewhere; the old response must not be committed.
+                            state.set(gen2)
+                        }
+                    }
+                    val result =
+                        SubscriptionFetcher.fetch(
+                            direct.url,
+                            snapshot = { state.get() },
+                            allowDirectFallback = true,
+                        )
+                    assertEquals("NEW-ROUTE-RESPONSE", result.content)
+                    assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                    assertEquals(2, proxy.authenticated.get())
+                    assertEquals(0, direct.requests.get())
+                }
+            }
+        }
+
+    // ---------------------------------------------------------------- credentials never reach the origin
+
+    @Test
+    fun crossHostRedirectDropsOriginAuthorizationAndProxyAuthorizationNeverReachesTheTarget() =
+        runBlocking {
+            CountingHttpServer("TARGET-FINAL").use { target ->
+                TestHttpProxy("alice", "s3cret").use { proxy ->
+                    proxy.forwardToPort = target.port
+                    target.redirectLocation = "http://other.example:80/final"
+                    val snap = snapshot(proxy.port, listOf(user()))
+                    val result =
+                        SubscriptionFetcher.fetch(
+                            "http://user:origin-secret@origin.example:80/start",
+                            snapshot = { snap },
+                            allowDirectFallback = true,
+                        )
+                    assertEquals("TARGET-FINAL", result.content)
+                    assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                    assertEquals(2, target.requests.get())
+                    // URL userinfo Basic auth was sent to its own origin once and dropped on the
+                    // cross-host redirect (same as OkHttp's Authorization-on-host-change rule).
+                    assertEquals(1, target.authorizationHeaders.size)
+                    assertEquals(
+                        java.util.Base64.getEncoder().encodeToString("user:origin-secret".toByteArray()),
+                        target.authorizationHeaders.single().removePrefix("Basic "),
+                    )
+                    assertEquals(0, target.proxyAuthorizationHeaders.size)
+                    assertEquals(listOf("sing-box/1.15.0"), target.userAgents.distinct())
+                    assertTrue(proxy.proxyAuthorizationValues.isNotEmpty())
+                }
+            }
+        }
+
+    @Test
+    fun httpToHttpsRedirectDoesNotLeakProxyAuthorizationToTheTlsOrigin() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                CountingHttpServer().use { origin ->
+                    val keystore = javaClass.getResourceAsStream("/sa-test-tls.p12") ?: error("sa-test-tls.p12 missing")
+                    TlsRecordingServer(keystore).use { tls ->
+                        TestHttpProxy("alice", "s3cret").use { proxy ->
+                            proxy.forwardToPort = origin.port
+                            origin.redirectLocation = "https://127.0.0.1:${tls.port}/final"
+                            val snap = snapshot(proxy.port, listOf(user()))
+                            val result =
+                                SubscriptionFetcher.fetch(
+                                    direct.url,
+                                    snapshot = { snap },
+                                    allowDirectFallback = true,
+                                    clientConfig = { builder ->
+                                        builder.sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
+                                    },
+                                )
+                            assertEquals("TLS-OK", result.content)
+                            assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                            assertEquals(0, direct.requests.get())
+                            assertEquals(1, origin.requests.get())
+                            assertEquals(0, origin.proxyAuthorizationHeaders.size)
+                            assertEquals(1, tls.requests.get())
+                            val tlsHeaders = tls.headers.single()
+                            assertTrue(
+                                "Proxy-Authorization leaked to the TLS origin: $tlsHeaders",
+                                !tlsHeaders.containsKey("proxy-authorization"),
+                            )
+                            assertTrue(proxy.proxyAuthorizationValues.isNotEmpty())
+                            assertTrue(proxy.methods.contains("CONNECT"))
+                        }
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun httpsThroughAuthenticatedProxyNeverLeaksProxyAuthorizationToTheTlsOrigin() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                val keystore = javaClass.getResourceAsStream("/sa-test-tls.p12") ?: error("sa-test-tls.p12 missing")
+                TlsRecordingServer(keystore).use { tls ->
+                    TestHttpProxy("alice", "s3cret").use { proxy ->
+                        val snap = snapshot(proxy.port, listOf(user()))
+                        val result =
+                            SubscriptionFetcher.fetch(
+                                "https://127.0.0.1:${tls.port}/direct-tls",
+                                snapshot = { snap },
+                                allowDirectFallback = true,
+                                clientConfig = { builder ->
+                                    builder.sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
+                                },
+                            )
+                        assertEquals("TLS-OK", result.content)
+                        assertEquals(SubscriptionFetcher.UsedRoute.PROXY, result.route)
+                        assertEquals(0, direct.requests.get())
+                        assertEquals(1, tls.requests.get())
+                        assertTrue(tls.headers.single().filterKeys { it == "proxy-authorization" }.isEmpty())
+                        assertTrue(proxy.methods.contains("CONNECT"))
+                        assertTrue(proxy.authenticated.get() >= 1)
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun directHttpsToTlsRecordingServerWorksWithInjectedTrust() =
+        runBlocking {
+            val keystore = javaClass.getResourceAsStream("/sa-test-tls.p12") ?: error("sa-test-tls.p12 missing")
+            TlsRecordingServer(keystore).use { tls ->
+                val result =
+                    SubscriptionFetcher.fetch(
+                        "https://127.0.0.1:${tls.port}/direct",
+                        snapshot = { null },
+                        allowDirectFallback = true,
+                        clientConfig = { builder -> builder.sslSocketFactory(tls.sslSocketFactory, tls.trustManager) },
+                    )
+                assertEquals("TLS-OK", result.content)
+                assertEquals(SubscriptionFetcher.UsedRoute.DIRECT_FALLBACK, result.route)
+                assertEquals(1, tls.requests.get())
+            }
+        }
+
+    @Test
+    fun multiUserInboundUsesTheFirstDeclaredCredentialAndSendsItOnlyToTheProxy() =
+        runBlocking {
+            TestHttpProxy("alice", "a-pass").use { proxy ->
+                val snap = snapshot(proxy.port, listOf(user("alice", "a-pass"), user("bob", "b-pass")))
+                val result =
+                    SubscriptionFetcher.fetch(
+                        "http://multi-user.invalid/sub",
+                        snapshot = { snap },
+                        allowDirectFallback = false,
+                    )
+                assertEquals("PROXY-BODY", result.content)
+                assertEquals(1, proxy.authenticated.get())
+                assertEquals(
+                    "Basic " + java.util.Base64.getEncoder().encodeToString("alice:a-pass".toByteArray()),
+                    proxy.proxyAuthorizationValues.last(),
+                )
+            }
+        }
+
+    @Test
+    fun proxyPathSendsTheTargetHostnameToTheProxyWithoutLocalDns() =
+        runBlocking {
+            TestHttpProxy().use { proxy ->
+                val snap = snapshot(proxy.port)
+                val result =
+                    SubscriptionFetcher.fetch(
+                        "http://this-host-does-not-resolve.invalid/sub",
+                        snapshot = { snap },
+                        allowDirectFallback = false,
+                    )
+                assertEquals("PROXY-BODY", result.content)
+                assertTrue(proxy.targets.contains("http://this-host-does-not-resolve.invalid/sub"))
+            }
+        }
+
+    @Test
+    fun unreachableProxyWithFallbackDisabledDoesNoDnsLookupAndTouchesNoTarget() =
+        runBlocking {
+            CountingHttpServer().use { direct ->
+                val snap = snapshot(closedPort())
+                val error =
+                    failure(
+                        "http://no-such-host.invalid:${direct.port}/sub",
+                        { snap },
+                        allowDirectFallback = false,
+                    )
+                // The failure is the proxy TCP connect (ConnectException), not a target DNS error
+                // and not a request to the target server.
+                assertEquals(SubscriptionFetcher.FailureKind.PROXY_UNREACHABLE, error.kind)
+                assertTrue(error.message!!.contains("unreachable"))
+                assertEquals(0, direct.requests.get())
+            }
+        }
+
+    @Test
+    fun kernelSnapshotDynamicPortIsUnavailableNotGuessed() {
+        val parsed =
+            SubscriptionInboundParser.parseKernelSnapshot(
+                """{"supported":true,"apiVersion":1,"instanceId":"i","activeRevision":"r",
+                   "inbounds":[{"tag":"dyn","type":"mixed","listen":"127.0.0.1","addresses":["127.0.0.1"],
+                     "port":0,"network":["tcp"],"tls":false,"httpVersions":[1,2],"users":[]}]}""",
+            )
+        val selection = RuntimeInboundSelector.select(parsed)
+        assertTrue(selection is RuntimeInboundSelector.Selection.Unavailable)
+        assertTrue((selection as RuntimeInboundSelector.Selection.Unavailable).reason.contains("dynamic-port"))
+    }
 }
+
+/** Reflection fakes for AppRuntimeProxySource.resolve: public classes/methods like CommandServer. */
+class SaFakeSnapshotServer(private val answer: () -> String) {
+    fun runningInboundsSnapshot(): String = answer()
+}
+
+class SaNoSnapshotMethod

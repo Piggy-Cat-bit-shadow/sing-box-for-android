@@ -343,6 +343,81 @@ class RealKernelTrafficTest {
                     assertEquals(directBeforeGen2, directExit.requests.get())
                     record("8) generation 2 (only http 7890, user bob): instance=${snap2.instanceId} rev=${snap2.activeRevision} content=${gen2.content} route=${gen2.routeLabel} nodeExit=${nodeExit.requests.get()} directExit=${directExit.requests.get()}")
 
+                    // (9) multi-user + auth_user routing: the deterministic first declared user is
+                    // alice (route -> test node); a snapshot whose users order puts bob first selects
+                    // bob's credential and the same domain then routes to the direct outbound.
+                    stopKernel(kernel)
+                    kernel = null
+                    awaitPortClosed("127.0.0.1", 2080)
+                    val config3 =
+                        """
+                        {
+                          "log": {"level": "info"},
+                          "dns": {"servers": [{"type": "hosts", "tag": "hosts-dns",
+                            "predefined": {"sub.proxy.test": ["127.0.0.1"]}}]},
+                          "inbounds": [
+                            {"type": "mixed", "tag": "mixed-auth", "listen": "127.0.0.1", "listen_port": 2080,
+                             "users": [{"username": "alice", "password": "s3cret"},
+                                       {"username": "bob", "password": "bobpass"}]}
+                          ],
+                          "outbounds": [
+                            {"type": "http", "tag": "test-node", "server": "127.0.0.1", "server_port": 18002},
+                            {"type": "direct", "tag": "direct-out"}
+                          ],
+                          "route": {
+                            "default_domain_resolver": "hosts-dns",
+                            "rules": [
+                              {"auth_user": ["alice"], "outbound": "test-node"},
+                              {"auth_user": ["bob"], "outbound": "direct-out"}
+                            ],
+                            "final": "direct-out"
+                          }
+                        }
+                        """.trimIndent()
+                    val v3File = File(outDir, "s-a-kernel-config-v3.json").also { it.writeText(config3) }
+                    kernel = startKernel(v3File, File(outDir, "kernel-v3.log"), 2080)
+                    val snap3 = snapshotOf(config3, "gen-3", ProfileApply.revisionOf(config3))
+                    val selectedAlice =
+                        RuntimeInboundSelector.select(snap3) as RuntimeInboundSelector.Selection.Selected
+                    assertEquals("alice", selectedAlice.endpoint.username)
+                    val nodeBeforeAuth = nodeExit.requests.get()
+                    val directBeforeAuth = directExit.requests.get()
+                    val aliceRoute =
+                        runBlocking {
+                            SubscriptionFetcher.fetch(
+                                "http://sub.proxy.test:18001/auth-user",
+                                allowDirectFallback = false,
+                                snapshot = { snap3 },
+                            )
+                        }
+                    assertEquals("PROXY-EXIT", aliceRoute.content)
+                    assertEquals(nodeBeforeAuth + 1, nodeExit.requests.get())
+                    assertEquals(directBeforeAuth, directExit.requests.get())
+                    record("9a) multi-user selector picked first declared user alice -> auth_user rule -> node exit: content=${aliceRoute.content} nodeExit=${nodeExit.requests.get()} directExit=${directExit.requests.get()}")
+
+                    val bobFirst =
+                        snap3.copy(
+                            inbounds =
+                                snap3.inbounds.map {
+                                    it.copy(users = listOf(RuntimeInboundUser("bob", "bobpass"), RuntimeInboundUser("alice", "s3cret")))
+                                },
+                        )
+                    val selectedBob =
+                        RuntimeInboundSelector.select(bobFirst) as RuntimeInboundSelector.Selection.Selected
+                    assertEquals("bob", selectedBob.endpoint.username)
+                    val bobRoute =
+                        runBlocking {
+                            SubscriptionFetcher.fetch(
+                                "http://sub.proxy.test:18001/auth-user",
+                                allowDirectFallback = false,
+                                snapshot = { bobFirst },
+                            )
+                        }
+                    assertEquals("DIRECT-EXIT", bobRoute.content)
+                    assertEquals(nodeBeforeAuth + 1, nodeExit.requests.get())
+                    assertEquals(directBeforeAuth + 1, directExit.requests.get())
+                    record("9b) same domain, users reordered so bob is selected -> auth_user rule -> direct out: content=${bobRoute.content} nodeExit=${nodeExit.requests.get()} directExit=${directExit.requests.get()}")
+
                     record("SUMMARY nodeExitTotal=${nodeExit.requests.get()} directExitTotal=${directExit.requests.get()} assertions=PASS")
                 } finally {
                     stopKernel(kernel)
