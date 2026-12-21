@@ -32,8 +32,11 @@ object UpdateState {
         data object Cancelled : InstallStatus()
     }
 
+    /** The system confirmation Intent is valid only for the operation id it was issued for. */
+    data class PendingConfirmation(val operationId: Long, val confirmIntent: Intent)
+
     val installStatus = mutableStateOf<InstallStatus>(InstallStatus.Idle)
-    val pendingUserAction = mutableStateOf<Intent?>(null)
+    val pendingUserAction = mutableStateOf<PendingConfirmation?>(null)
     val activeOperationId = mutableStateOf(0L)
     val activeOperationAsset = mutableStateOf<String?>(null)
     private val operationGate = InstallOperationGate()
@@ -86,7 +89,7 @@ object UpdateState {
 
     fun setPendingUserAction(operationId: Long, confirmIntent: Intent?): Boolean {
         if (!isCurrentOperation(operationId)) return false
-        pendingUserAction.value = confirmIntent
+        pendingUserAction.value = confirmIntent?.let { PendingConfirmation(operationId, it) }
         installStatus.value = InstallStatus.PendingUserAction
         Log.d(TAG, "install operation $operationId awaits user confirmation")
         return true

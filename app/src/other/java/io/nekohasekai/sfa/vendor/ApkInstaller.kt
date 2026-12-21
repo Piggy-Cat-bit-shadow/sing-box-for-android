@@ -41,7 +41,7 @@ object ApkInstaller {
         apkFile: File,
         method: InstallMethod = getConfiguredMethod(),
         operationId: Long = UpdateState.activeOperationId.value,
-        silentInstallEnabled: Boolean = false,
+        silentInstallEnabled: Boolean,
     ) {
         stopServiceIfRunning()
         when (method) {

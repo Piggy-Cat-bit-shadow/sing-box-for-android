@@ -24,7 +24,7 @@ object ApkInstaller {
         apkFile: File,
         method: InstallMethod = getConfiguredMethod(),
         operationId: Long = io.nekohasekai.sfa.update.UpdateState.activeOperationId.value,
-        silentInstallEnabled: Boolean = false,
+        silentInstallEnabled: Boolean,
     ) {
         when (method) {
             InstallMethod.ROOT -> RootInstaller.install(apkFile)

@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.compose.component
 
 import android.content.Intent
+import android.util.Log
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -62,20 +63,23 @@ fun UpdateInstallDialog() {
     }
 
     fun launchPendingConfirmation() {
-        val confirm = UpdateState.pendingUserAction.value
-        if (confirm == null) {
-            UpdateState.failActiveOperation(
-                context.getString(R.string.update_install_open_confirm_failed, "missing confirmation"),
-            )
+        val pending = UpdateState.pendingUserAction.value
+        if (pending == null || !UpdateState.isCurrentOperation(pending.operationId)) {
+            // A click that arrives after the pending state was cleared/replaced must never touch a
+            // newer operation. Only the exact operation that received the confirmation may use it.
+            Log.w("UpdateInstallDialog", "Ignoring Continue click without a current pending confirmation")
             return
         }
         try {
-            context.startActivity(Intent(confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(Intent(pending.confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) {
-            UpdateState.failActiveOperation(
-                context.getString(
-                    R.string.update_install_open_confirm_failed,
-                    e.message ?: e.toString(),
+            UpdateState.updateInstallStatus(
+                pending.operationId,
+                UpdateState.InstallStatus.Failed(
+                    context.getString(
+                        R.string.update_install_open_confirm_failed,
+                        e.message ?: e.toString(),
+                    ),
                 ),
             )
         }
