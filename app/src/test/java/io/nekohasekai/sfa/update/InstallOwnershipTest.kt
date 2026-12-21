@@ -365,6 +365,49 @@ class InstallOwnershipTest {
     }
 
     @Test
+    fun corruptJournalIsTreatedAsUnknownRecoveryNotAsNoRecord() {
+        for (bad in listOf("", "{broken", "{}", "{\"operationId\":\"\"}")) {
+            journalFile.writeText(bad)
+            UpdateState.resetForTests(journalFile)
+            val recovery = UpdateState.recoverFromJournal()
+            assertTrue("corrupt journal must recover conservatively, input=$bad", recovery is InstallRecovery.UnknownResult)
+            recovery as InstallRecovery.UnknownResult
+            assertEquals("corrupt-journal", recovery.operationId)
+            assertTrue(status() is UpdateState.InstallStatus.Recovering)
+            assertTrue(claim(info755) is UpdateState.InstallClaim.BlockedByRecovery)
+            assertTrue(claim(info755, UpdateState.InstallOrigin.WORKER) is UpdateState.InstallClaim.BlockedByRecovery)
+            assertTrue(UpdateState.acknowledgeUnknownResult())
+            assertFalse(journalFile.exists())
+            assertEquals(UpdateState.InstallStatus.Idle, status())
+            assertTrue(claim(info755) is UpdateState.InstallClaim.Claimed)
+        }
+    }
+
+    @Test
+    fun pendingJournalIoFailureIsCaughtAndKeepsHonestInMemoryPendingState() {
+        val blocker = File(dir, "blocker-file").apply { writeText("not a directory") }
+        val badJournal = File(blocker, "journal.json")
+        UpdateState.resetForTests(badJournal)
+        UpdateState.logSink = {}
+        val abandoned = mutableListOf<Int>()
+        UpdateState.sessionAbandoner = {
+            abandoned.add(it)
+            true
+        }
+        val op1 = (claim() as UpdateState.InstallClaim.Claimed).operationId
+        assertTrue(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Committing))
+        // This is the path InstallResultReceiver invokes. Its journal write fails (parent is a
+        // file), but it must return true with pending kept in memory and must not throw.
+        assertTrue(UpdateState.setPendingUserAction(op1, 404, null))
+        assertEquals(UpdateState.InstallStatus.PendingUserAction, status())
+        assertEquals(404, UpdateState.pendingUserAction.value!!.sessionId)
+        assertEquals(op1, UpdateState.pendingUserAction.value!!.operationId)
+        assertTrue(UpdateState.cancelActiveInstall())
+        assertEquals(listOf(404), abandoned)
+        assertEquals(UpdateState.InstallStatus.Cancelled, status())
+    }
+
+    @Test
     fun operationIdsCarryARandomProcessEpochSoRestartedProcessesNeverCollide() {
         val first = OperationIdentityFactory()
         val second = OperationIdentityFactory()

@@ -63,6 +63,10 @@ object UpdateInstallFlow {
         }
 
         try {
+            // Safe time: a fresh operation now owns the slot; prune only old artifacts/parts that
+            // are not the current op, the journal op or the validated cached-path APK.
+            runCatching { UpdateState.pruneOldArtifacts() }
+                .onFailure { Log.w(TAG, "op=$operationId artifact pruning failed", it) }
             val method = ApkInstaller.getConfiguredMethod()
             val silentEnabled = Settings.silentInstallEnabled
             Log.i(

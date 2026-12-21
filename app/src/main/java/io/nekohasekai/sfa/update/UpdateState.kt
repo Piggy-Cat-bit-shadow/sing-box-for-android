@@ -240,23 +240,29 @@ object UpdateState {
             warn("Ignoring pending user action in state ${installStatus.value} for $operationId")
             return false
         }
+        val existing = journal().read()
+        val record = if (existing != null && existing.operationId == operationId) {
+            existing.copy(phase = InstallJournalPhase.PENDING_USER_ACTION, sessionId = sessionId)
+        } else {
+            val info = activeInfo ?: run {
+                warn("Cannot persist pending user action for $operationId: no active info")
+                return false
+            }
+            InstallJournalRecord(
+                operationId = operationId,
+                versionCode = info.versionCode,
+                versionName = info.versionName,
+                assetKey = UpdateApkCache.cacheKey(info),
+                phase = InstallJournalPhase.PENDING_USER_ACTION,
+                sessionId = sessionId,
+            )
+        }
         pendingUserAction.value = PendingConfirmation(operationId, sessionId, confirmIntent)
         installStatus.value = InstallStatus.PendingUserAction
-        val existing = journal().read()
-        if (existing != null && existing.operationId == operationId) {
-            journal().write(existing.copy(phase = InstallJournalPhase.PENDING_USER_ACTION, sessionId = sessionId))
-        } else {
-            val info = activeInfo ?: return false
-            journal().write(
-                InstallJournalRecord(
-                    operationId = operationId,
-                    versionCode = info.versionCode,
-                    versionName = info.versionName,
-                    assetKey = UpdateApkCache.cacheKey(info),
-                    phase = InstallJournalPhase.PENDING_USER_ACTION,
-                    sessionId = sessionId,
-                ),
-            )
+        // A full disk / IO failure must never throw through BroadcastReceiver.onReceive or undo
+        // the honest in-memory PendingUserAction state (Cancel still has the real sessionId).
+        runCatching { journal().write(record) }.onFailure {
+            warn("Unable to persist PENDING_USER_ACTION journal for $operationId; in-memory state kept: $it")
         }
         log("install operation $operationId awaits user confirmation (session=$sessionId)")
         return true
@@ -387,12 +393,28 @@ object UpdateState {
     fun recoverFromJournal(): InstallRecovery? = recoverFromJournalLocked()
 
     private fun recoverFromJournalLocked(): InstallRecovery? {
-        val record = journal().read() ?: return null
-        val recovery = InstallJournalPolicy.recoveryFor(record, BuildConfig.VERSION_CODE)
-        if (recovery == null) {
-            journal().clear()
-            log("Clearing journal for ${record.operationId}: target ${record.versionCode} already installed")
-            return null
+        val recovery: InstallRecovery
+        var recordInfo: String
+        when (val read = journal().readResult()) {
+            InstallJournalRead.Missing -> return null
+            InstallJournalRead.Corrupt -> {
+                // A corrupt journal may describe a committed system session we can no longer read.
+                // Never treat it as "no record" (which would allow a new claim and orphan a real
+                // session): require an explicit user acknowledgement instead.
+                recovery = InstallRecovery.UnknownResult("corrupt-journal", 0, "unknown")
+                recordInfo = "corrupt journal"
+            }
+            is InstallJournalRead.Present -> {
+                val record = read.record
+                val resolved = InstallJournalPolicy.recoveryFor(record, BuildConfig.VERSION_CODE)
+                if (resolved == null) {
+                    journal().clear()
+                    log("Clearing journal for ${record.operationId}: target ${record.versionCode} already installed")
+                    return null
+                }
+                recovery = resolved
+                recordInfo = "${record.operationId} (${record.phase})"
+            }
         }
         val currentId = activeOperationId.value
         if (currentId.isNotEmpty() && isCurrentOperation(currentId) && isOperationBlockingRetry(installStatus.value)) {
@@ -405,7 +427,7 @@ object UpdateState {
         isDownloading.value = false
         downloadProgress.value = null
         installStatus.value = InstallStatus.Recovering(recovery)
-        log("Recovered unfinished install ${record.operationId} (${record.phase}) as ${recovery::class.simpleName}")
+        log("Recovered unfinished install $recordInfo as ${recovery::class.simpleName}")
         return recovery
     }
 
@@ -449,17 +471,18 @@ object UpdateState {
             installer.abandonSession(sessionId)
             true
         } catch (e: Exception) {
-            // If the session is already gone there is nothing to abandon. Query defensively on API 29+.
-            val stillExists = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching { installer.getSessionInfo(sessionId) }.getOrNull() != null
-            } else {
+            // If the session is already gone there is nothing to abandon. PackageInstaller.
+            // getSessionInfo(int) exists since API 21, so this check is valid on every supported
+            // API (the old SDK>=Q gate left API 21-28 stuck in Recovering forever).
+            val sessionInfoFound: Boolean? = runCatching {
+                installer.getSessionInfo(sessionId) != null
+            }.getOrNull()
+            if (io.nekohasekai.sfa.vendor.SessionAbandonPolicy.isAlreadyGone(sessionInfoFound, Build.VERSION.SDK_INT)) {
+                log("abandonSession($sessionId) failed but the session no longer exists; recovery cleared")
                 true
-            }
-            if (stillExists) {
+            } else {
                 warn("abandonSession($sessionId) failed: $e")
                 false
-            } else {
-                true
             }
         }
     } catch (t: Throwable) {
@@ -593,9 +616,32 @@ object UpdateState {
         downloadError.value = null
     }
 
+    /**
+     * Safe-time cache hygiene: removes old updater artifacts/parts that no current operation,
+     * journal record or validated cached-path pointer references. Never touches the legacy
+     * `updates/update.apk` or unrelated cache data.
+     */
+    @Synchronized
+    fun pruneOldArtifacts() {
+        val keepIds = mutableSetOf<String>()
+        if (activeOperationId.value.isNotEmpty()) keepIds += activeOperationId.value
+        when (val read = journal().readResult()) {
+            InstallJournalRead.Corrupt -> return // conservative: do not delete while journal unknown
+            InstallJournalRead.Missing -> Unit
+            is InstallJournalRead.Present -> keepIds += read.record.operationId
+        }
+        val keepPaths = mutableSetOf<String>()
+        cachedApkFile.value?.absolutePath?.let { keepPaths += it }
+        val settingsPath = Settings.cachedApkPath
+        if (settingsPath.isNotBlank()) keepPaths += settingsPath
+        val deleted = UpdateApkCache.pruneArtifacts(Application.application.cacheDir, keepIds, keepPaths)
+        if (deleted.isNotEmpty()) log("Pruned ${deleted.size} old update artifact/part files")
+    }
+
     fun loadFromCache() {
         // A record left by a dead process is surfaced explicitly, never silently dropped.
         recoverFromJournal()
+        runCatching { pruneOldArtifacts() }.onFailure { warn("Unable to prune old update artifacts: $it") }
 
         val json = Settings.cachedUpdateInfo
         if (json.isBlank()) return

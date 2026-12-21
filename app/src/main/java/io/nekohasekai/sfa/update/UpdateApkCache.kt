@@ -171,6 +171,52 @@ object UpdateApkCache {
         }
     }
 
+    private fun isOwnArtifactFile(name: String): Boolean =
+        name.startsWith("update-") && (
+            name.endsWith(".apk") ||
+                name.endsWith(".apk.part") ||
+                name.endsWith(".apk.meta.json") ||
+                name.endsWith(".apk.meta.json.tmp")
+            )
+
+    /**
+     * Deletes only updater-owned artifacts/parts under `updates/artifacts` that are neither owned by
+     * a kept operation id nor referenced by a kept path (the validated `Settings.cachedApkPath` and
+     * the current operation). The legacy `updates/update.apk` and any unrelated cache file are never
+     * touched. Returns the deleted file names for logging/tests.
+     */
+    fun pruneArtifacts(
+        baseCacheDir: File,
+        keepOperationIds: Set<String>,
+        keepPaths: Set<String>,
+    ): List<String> {
+        val dir = artifactsDir(baseCacheDir)
+        if (!dir.isDirectory) return emptyList()
+        val keep = mutableSetOf<String>()
+        for (operationId in keepOperationIds) {
+            val artifact = artifactFile(baseCacheDir, operationId)
+            val meta = metaFileFor(artifact)
+            val part = partFile(baseCacheDir, operationId)
+            keep += artifact.absolutePath
+            keep += meta.absolutePath
+            keep += meta.absolutePath + ".tmp"
+            keep += part.absolutePath
+        }
+        for (path in keepPaths) {
+            if (path.isBlank()) continue
+            val file = File(path)
+            keep += file.absolutePath
+            keep += metaFileFor(file).absolutePath
+        }
+        val deleted = mutableListOf<String>()
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && isOwnArtifactFile(file.name) && file.absolutePath !in keep) {
+                if (file.delete()) deleted += file.name
+            }
+        }
+        return deleted
+    }
+
     fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->

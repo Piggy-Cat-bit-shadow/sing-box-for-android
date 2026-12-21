@@ -244,6 +244,46 @@ class UpdateApkCacheTest {
     }
 
     @Test
+    fun pruneRemovesOnlyOldOwnedArtifactsAndKeepsCurrentCachedAndUnrelatedData() {
+        val artifacts = UpdateApkCache.artifactsDir(baseDir)
+        artifacts.mkdirs()
+        val oldId = "epoch-old-1"
+        val currentId = "epoch-current-2"
+        val cachedId = "epoch-cached-3"
+        val oldArtifact = UpdateApkCache.artifactFile(baseDir, oldId).apply { writeBytes(newBytes) }
+        val oldMeta = UpdateApkCache.metaFileFor(oldArtifact).apply { writeText("{}") }
+        val oldMetaTmp = File(oldMeta.absolutePath + ".tmp").apply { writeText("tmp") }
+        val oldPart = UpdateApkCache.partFile(baseDir, oldId).apply { writeBytes(ByteArray(8)) }
+        val currentArtifact = UpdateApkCache.artifactFile(baseDir, currentId).apply { writeBytes(newBytes) }
+        val currentMeta = UpdateApkCache.metaFileFor(currentArtifact).apply { writeText("{}") }
+        val currentPart = UpdateApkCache.partFile(baseDir, currentId).apply { writeBytes(ByteArray(9)) }
+        val cachedArtifact = UpdateApkCache.artifactFile(baseDir, cachedId).apply { writeBytes(newBytes) }
+        val cachedMeta = UpdateApkCache.metaFileFor(cachedArtifact).apply { writeText("{}") }
+        val userFile = File(artifacts, "user-data.bin").apply { writeText("keep me") }
+        val legacyFile = File(UpdateApkCache.cacheDir(baseDir), UpdateApkCache.FILE_NAME).apply { writeText("legacy") }
+
+        val deleted = UpdateApkCache.pruneArtifacts(
+            baseDir,
+            keepOperationIds = setOf(currentId),
+            keepPaths = setOf(cachedArtifact.absolutePath),
+        )
+
+        assertFalse(oldArtifact.exists())
+        assertFalse(oldMeta.exists())
+        assertFalse(oldMetaTmp.exists())
+        assertFalse(oldPart.exists())
+        assertTrue(deleted.contains(oldArtifact.name))
+        assertTrue(currentArtifact.exists())
+        assertTrue(currentMeta.exists())
+        assertTrue(currentPart.exists())
+        assertTrue("validated cached path APK is kept", cachedArtifact.exists())
+        assertTrue("validated cached path sidecar is kept", cachedMeta.exists())
+        assertTrue("unrelated artifact-directory data is kept", userFile.exists())
+        assertEquals("keep me", userFile.readText())
+        assertTrue("legacy updates/update.apk is never touched by prune", legacyFile.exists())
+    }
+
+    @Test
     fun identityListsTheAssetFactsThatTheOfferMustMatch() {
         val identity = UpdateApkCache.identityFor(newInfo, packageName, "arm64-v8a", 48L, "ab".repeat(32))
         assertEquals(754, identity.versionCode)
