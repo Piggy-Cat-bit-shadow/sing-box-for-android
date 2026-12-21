@@ -32,7 +32,9 @@ class ApkDownloader : Closeable {
             throw IOException("Unable to create update cache directory")
         }
         UpdateApkCache.deletePartials(cacheDir)
-        val partFile = File(cacheDir, UpdateApkCache.PART_NAME)
+        // Per-operation part file: a cancelled old coroutine's catch/finally only ever deletes its
+        // own partial file and can never remove the new attempt's .part.
+        val partFile = File(cacheDir, UpdateApkCache.partFileName(operationId))
         val apkFile = File(cacheDir, UpdateApkCache.FILE_NAME)
 
         try {

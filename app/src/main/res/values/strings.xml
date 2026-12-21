@@ -294,6 +294,8 @@
     <string name="new_version_available">New version available: %s</string>
     <string name="update_install_verifying">Verifying update…</string>
     <string name="update_install_committing">Submitting installation…</string>
+    <string name="update_install_installing">Installing update…</string>
+    <string name="update_install_submitted">Waiting for the system installer…</string>
     <string name="update_install_awaiting_permission">Allow JiejieBox to install unknown apps, then return here to continue.</string>
     <string name="update_install_pending_user_action">The system needs your confirmation to install this update.</string>
     <string name="update_install_success">Update installed</string>

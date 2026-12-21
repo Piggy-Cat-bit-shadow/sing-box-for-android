@@ -123,8 +123,8 @@ object UpdateInstallFlow {
                 Log.e(TAG, "op=$operationId failed: ${e.message}", e)
                 throw e
             } finally {
-                UpdateState.isDownloading.value = false
-                UpdateState.downloadProgress.value = null
+                // An older operation must never clear the progress of a newer one.
+                UpdateState.clearDownloadProgressIfCurrent(operationId)
             }
         }
 

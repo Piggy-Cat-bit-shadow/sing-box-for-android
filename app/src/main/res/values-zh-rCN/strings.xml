@@ -287,6 +287,8 @@
     <string name="new_version_available">有新版本可用：%s</string>
     <string name="update_install_verifying">正在校验更新…</string>
     <string name="update_install_committing">正在提交安装…</string>
+    <string name="update_install_installing">正在安装更新…</string>
+    <string name="update_install_submitted">等待系统完成安装…</string>
     <string name="update_install_awaiting_permission">请允许 JiejieBox 安装未知应用，然后返回此处继续更新。</string>
     <string name="update_install_pending_user_action">系统需要你确认才能安装此更新。</string>
     <string name="update_install_success">更新安装完成</string>

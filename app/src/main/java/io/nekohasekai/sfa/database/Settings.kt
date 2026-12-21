@@ -18,6 +18,7 @@ import io.nekohasekai.sfa.ktx.long
 import io.nekohasekai.sfa.ktx.map
 import io.nekohasekai.sfa.ktx.string
 import io.nekohasekai.sfa.ktx.stringSet
+import io.nekohasekai.sfa.vendor.DefaultSilentInstallMethodPolicy
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -58,11 +59,7 @@ object Settings {
     var githubToken by dataStore.string(SettingsKey.GITHUB_TOKEN) { "" }
     var silentInstallEnabled by dataStore.boolean(SettingsKey.SILENT_INSTALL_ENABLED) { false }
     var silentInstallMethod by dataStore.string(SettingsKey.SILENT_INSTALL_METHOD) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            "PACKAGE_INSTALLER"
-        } else {
-            "SHIZUKU"
-        }
+        DefaultSilentInstallMethodPolicy.default(Build.VERSION.SDK_INT, BuildConfig.FLAVOR)
     }
     var fdroidMirrorUrl by dataStore.string(SettingsKey.FDROID_MIRROR_URL) { "https://f-droid.org/repo" }
     var fdroidCustomMirrors by dataStore.stringSet(SettingsKey.FDROID_CUSTOM_MIRRORS) { emptySet() }

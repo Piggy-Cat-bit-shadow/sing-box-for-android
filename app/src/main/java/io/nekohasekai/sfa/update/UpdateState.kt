@@ -21,15 +21,55 @@ object UpdateState {
     val cachedApkFile = mutableStateOf<File?>(null)
 
     sealed class InstallStatus {
-        data object Idle : InstallStatus()
-        data object Downloading : InstallStatus()
-        data object Verifying : InstallStatus()
-        data object Committing : InstallStatus()
-        data object AwaitingPermission : InstallStatus()
-        data object PendingUserAction : InstallStatus()
-        data object Success : InstallStatus()
-        data class Failed(val error: String) : InstallStatus()
-        data object Cancelled : InstallStatus()
+        /** True only while no commit has been started; afterwards Cancel must not be offered. */
+        abstract val canCancel: Boolean
+
+        data object Idle : InstallStatus() {
+            override val canCancel = false
+        }
+
+        data object Downloading : InstallStatus() {
+            override val canCancel = true
+        }
+
+        data object Verifying : InstallStatus() {
+            override val canCancel = true
+        }
+
+        /** Preparing the installer (stop service / copy APK); Cancel aborts before the commit. */
+        data object Committing : InstallStatus() {
+            override val canCancel = true
+        }
+
+        data object AwaitingPermission : InstallStatus() {
+            override val canCancel = true
+        }
+
+        data object PendingUserAction : InstallStatus() {
+            override val canCancel = true
+        }
+
+        /** Root/Shizuku commit started: the selected backend is being called, not cancellable. */
+        data object Installing : InstallStatus() {
+            override val canCancel = false
+        }
+
+        /** PackageInstaller session committed: waiting for the async system result, not cancellable. */
+        data object Submitted : InstallStatus() {
+            override val canCancel = false
+        }
+
+        data object Success : InstallStatus() {
+            override val canCancel = false
+        }
+
+        data class Failed(val error: String) : InstallStatus() {
+            override val canCancel = false
+        }
+
+        data object Cancelled : InstallStatus() {
+            override val canCancel = false
+        }
     }
 
     /** The system confirmation Intent is valid only for the operation id it was issued for. */
@@ -42,6 +82,7 @@ object UpdateState {
     private val operationGate = InstallOperationGate()
 
     /** Starts a new attempt and makes every callback carrying an older id stale. */
+    @Synchronized
     fun beginInstallOperation(info: UpdateInfo): Long {
         val id = operationGate.begin()
         activeOperationId.value = id
@@ -67,11 +108,14 @@ object UpdateState {
         InstallStatus.Downloading,
         InstallStatus.Verifying,
         InstallStatus.Committing,
+        InstallStatus.Installing,
+        InstallStatus.Submitted,
         InstallStatus.PendingUserAction,
         -> true
         else -> false
     }
 
+    @Synchronized
     fun updateInstallStatus(operationId: Long, status: InstallStatus): Boolean {
         if (!isCurrentOperation(operationId)) {
             Log.w(TAG, "Ignoring stale install status $status for operation $operationId")
@@ -87,6 +131,7 @@ object UpdateState {
         return true
     }
 
+    @Synchronized
     fun setPendingUserAction(operationId: Long, confirmIntent: Intent?): Boolean {
         if (!isCurrentOperation(operationId)) return false
         pendingUserAction.value = confirmIntent?.let { PendingConfirmation(operationId, it) }
@@ -95,15 +140,55 @@ object UpdateState {
         return true
     }
 
+    @Synchronized
     fun failActiveOperation(message: String): Boolean {
         val id = activeOperationId.value
         if (id == 0L) return false
         return updateInstallStatus(id, InstallStatus.Failed(message))
     }
 
+    /**
+     * Root/Shizuku point of no return: called after every cancellable preparation step and right
+     * before the blocking privileged backend call. Refuses (false) when the attempt was cancelled
+     * or replaced; otherwise makes the state non-cancellable.
+     */
+    @Synchronized
+    fun markCommitStarted(operationId: Long): Boolean {
+        if (!isCurrentOperation(operationId)) return false
+        if (installStatus.value != InstallStatus.Committing) return false
+        installStatus.value = InstallStatus.Installing
+        isDownloading.value = false
+        downloadProgress.value = null
+        Log.d(TAG, "install operation $operationId -> Installing (commit started, irreversible)")
+        return true
+    }
+
+    /**
+     * PackageInstaller commit decision, atomic with [cancelActiveInstall]: either Cancel wins and
+     * the block is not run (false -> abandon the session), or the state becomes Submitted before
+     * session.commit() and Cancel becomes impossible (canCancel == false).
+     */
+    @Synchronized
+    fun commitIfCurrent(operationId: Long, commit: () -> Unit): Boolean {
+        if (!isCurrentOperation(operationId)) return false
+        if (installStatus.value != InstallStatus.Committing) return false
+        installStatus.value = InstallStatus.Submitted
+        isDownloading.value = false
+        downloadProgress.value = null
+        Log.d(TAG, "install operation $operationId -> Submitted (system session commit starts)")
+        commit()
+        return true
+    }
+
+    @Synchronized
     fun cancelActiveInstall(): Boolean {
         val id = activeOperationId.value
         if (id == 0L) return false
+        val status = installStatus.value
+        if (!status.canCancel) {
+            Log.d(TAG, "install operation $id cannot be cancelled in state $status")
+            return false
+        }
         operationGate.invalidate()
         activeOperationId.value = 0L
         activeOperationAsset.value = null
@@ -117,6 +202,7 @@ object UpdateState {
     }
 
     /** Leaves a terminal state (success / failure / cancel) and makes late callbacks stale. */
+    @Synchronized
     fun resetInstallStatus() {
         if (installStatus.value is InstallStatus.Idle) return
         operationGate.invalidate()
@@ -129,6 +215,15 @@ object UpdateState {
         installStatus.value = InstallStatus.Idle
     }
 
+    /** Only the operation that still owns the state may clear shared download progress. */
+    @Synchronized
+    fun clearDownloadProgressIfCurrent(operationId: Long) {
+        if (!isCurrentOperation(operationId)) return
+        isDownloading.value = false
+        downloadProgress.value = null
+    }
+
+    @Synchronized
     fun setUpdate(info: UpdateInfo?) {
         updateInfo.value = info
         hasUpdate.value = info != null
@@ -149,6 +244,7 @@ object UpdateState {
         }
     }
 
+    @Synchronized
     fun clear() {
         operationGate.invalidate()
         activeOperationId.value = 0L
@@ -164,6 +260,7 @@ object UpdateState {
         clearCache()
     }
 
+    @Synchronized
     fun resetDownload() {
         isDownloading.value = false
         downloadProgress.value = null
@@ -188,15 +285,12 @@ object UpdateState {
         if (apkPath.isNotBlank()) {
             val apkFile = File(apkPath)
             val expectedAbi = UpdateApkCache.assetAbi(info.downloadUrl)
-            val identity = UpdateApkCache.validateCachedApk(
-                apkFile,
-                info,
-                BuildConfig.APPLICATION_ID,
-                expectedAbi,
-            )
-            if (identity != null) {
+            // Fast identity/length check only: no 41 MB SHA-256 on the main thread. The full digest
+            // and archive checks are performed on Dispatchers.IO in UpdateInstallFlow.obtainApk()
+            // before any reuse or commit.
+            if (UpdateApkCache.matchesMetadata(apkFile, info, BuildConfig.APPLICATION_ID, expectedAbi)) {
                 cachedApkFile.value = apkFile
-                Log.d(TAG, "Cached APK matches ${info.versionName} sha256=${identity.sha256.take(12)}")
+                Log.d(TAG, "Cached APK metadata matches ${info.versionName} (digest verified before use)")
             } else {
                 Log.w(TAG, "Ignoring cached APK that does not belong to ${info.versionName} (${info.versionCode})")
                 Settings.cachedApkPath = ""

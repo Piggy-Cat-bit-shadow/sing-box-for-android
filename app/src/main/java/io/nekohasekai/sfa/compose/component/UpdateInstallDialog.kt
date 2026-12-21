@@ -125,6 +125,16 @@ fun UpdateInstallDialog() {
             R.string.update_install_committing,
             onCancel = { UpdateState.cancelActiveInstall() },
         )
+        // Root/Shizuku commit started: no Cancel button (cancelActiveInstall also refuses).
+        UpdateState.InstallStatus.Installing -> StageDialog(
+            R.string.update_install_installing,
+            onCancel = null,
+        )
+        // PackageInstaller session committed and waiting for the async callback: not cancellable.
+        UpdateState.InstallStatus.Submitted -> StageDialog(
+            R.string.update_install_submitted,
+            onCancel = null,
+        )
         UpdateState.InstallStatus.AwaitingPermission -> AlertDialog(
             onDismissRequest = {},
             title = { Text(stringResource(R.string.update)) },
@@ -200,14 +210,16 @@ fun UpdateInstallDialog() {
 }
 
 @Composable
-private fun StageDialog(message: Int, onCancel: () -> Unit) {
+private fun StageDialog(message: Int, onCancel: (() -> Unit)?) {
     AlertDialog(
         onDismissRequest = {},
         title = { Text(stringResource(R.string.update)) },
         text = { Text(stringResource(message)) },
         confirmButton = {
-            TextButton(onClick = onCancel) {
-                Text(stringResource(android.R.string.cancel))
+            if (onCancel != null) {
+                TextButton(onClick = onCancel) {
+                    Text(stringResource(android.R.string.cancel))
+                }
             }
         },
     )

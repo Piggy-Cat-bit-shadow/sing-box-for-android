@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageInstaller as AndroidPackageInstaller
 import android.os.Build
 import android.util.Log
+import io.nekohasekai.sfa.update.UpdateState
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.io.FileInputStream
 
@@ -96,7 +98,17 @@ object SystemPackageInstaller {
                     intent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 )
-                session.commit(pendingIntent.intentSender)
+                // Atomically with Cancel: either the operation is still current and the state
+                // becomes non-cancellable Submitted BEFORE session.commit(), or Cancel won and
+                // the block is not run (the session is abandoned below).
+                val started = UpdateState.commitIfCurrent(operationId) {
+                    session.commit(pendingIntent.intentSender)
+                }
+                if (!started) {
+                    throw CancellationException(
+                        "Install operation $operationId was cancelled before session commit",
+                    )
+                }
                 committed = true
                 Log.d(TAG, "PackageInstaller session $sessionId committed for op=$operationId")
             }
