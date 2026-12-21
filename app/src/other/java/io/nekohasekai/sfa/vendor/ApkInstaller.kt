@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.vendor
 
 import android.content.Context
+import com.topjohnwu.superuser.Shell
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.bg.RootClient
@@ -8,6 +9,7 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.update.UpdateState
 import io.nekohasekai.sfa.utils.HookStatusClient
 import io.nekohasekai.sfa.xposed.XposedActivation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -41,14 +43,32 @@ object ApkInstaller {
         apkFile: File,
         method: InstallMethod = getConfiguredMethod(),
         operationId: Long = UpdateState.activeOperationId.value,
-        silentInstallEnabled: Boolean = false,
+        silentInstallEnabled: Boolean,
     ) {
         stopServiceIfRunning()
+        // stopServiceIfRunning() can wait up to 2 s: the user may have cancelled while we waited.
+        if (!UpdateState.isCurrentOperation(operationId)) {
+            throw CancellationException("Install operation $operationId was cancelled before commit")
+        }
         when (method) {
-            InstallMethod.SHIZUKU -> ShizukuInstaller.install(apkFile)
-            InstallMethod.ROOT -> RootInstaller.install(apkFile)
+            InstallMethod.SHIZUKU -> {
+                markCommitStarted(operationId)
+                ShizukuInstaller.install(apkFile)
+            }
+            InstallMethod.ROOT -> {
+                markCommitStarted(operationId)
+                RootInstaller.install(apkFile)
+            }
             InstallMethod.PACKAGE_INSTALLER ->
+                // SystemPackageInstaller re-checks atomically right before session.commit and
+                // switches the state to Submitted (non-cancellable) only when that check won.
                 SystemPackageInstaller.install(context, apkFile, operationId, silentInstallEnabled)
+        }
+    }
+
+    private fun markCommitStarted(operationId: Long) {
+        if (!UpdateState.isCurrentOperation(operationId) || !UpdateState.markCommitStarted(operationId)) {
+            throw CancellationException("Install operation $operationId is no longer current")
         }
     }
 
@@ -63,15 +83,23 @@ object ApkInstaller {
             } else {
                 "Install permission not granted"
             }
-        InstallMethod.ROOT ->
-            if (!RootClient.rootGranted) {
+        InstallMethod.ROOT -> {
+            val granted = Shell.isAppGrantedRoot()
+            // libsu returns null on a rooted cold process (unknown, not denied): only an explicit
+            // false may reject; null/true must run the bounded probe that actually starts su.
+            if (RootPermissionPolicy.decide(granted) == RootPermissionPolicy.Decision.DENIED) {
                 "Root permission not granted"
             } else {
                 val available = withTimeoutOrNull(ROOT_PROBE_TIMEOUT_MS) {
                     RootClient.checkRootAvailable()
                 } == true
-                if (available) null else "Root permission not granted or root shell unavailable"
+                when {
+                    available -> null
+                    granted == null -> "Root authorization was not granted or timed out"
+                    else -> "Root shell unavailable"
+                }
             }
+        }
         InstallMethod.SHIZUKU -> when {
             !ShizukuInstaller.isAvailable() -> "Shizuku is not installed or not running"
             !ShizukuInstaller.checkPermission() -> {

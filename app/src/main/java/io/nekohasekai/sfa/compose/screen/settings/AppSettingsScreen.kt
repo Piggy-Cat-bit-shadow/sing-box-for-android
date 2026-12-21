@@ -102,7 +102,6 @@ import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.component.UpdateAvailableDialog
-import io.nekohasekai.sfa.compose.component.UpdateInstallDialog
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
 import io.nekohasekai.sfa.constant.Status
@@ -292,7 +291,8 @@ fun AppSettingsScreen(
         )
     }
 
-    UpdateInstallDialog()
+    // Install status is shown by the single UpdateInstallDialog host in MainActivity; composing a
+    // second instance here would run two ON_RESUME launchers (and duplicate the dialog).
 
     if (showInstallMethodMenu) {
         InstallMethodDialog(

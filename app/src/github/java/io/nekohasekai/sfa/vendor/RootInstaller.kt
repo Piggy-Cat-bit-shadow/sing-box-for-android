@@ -47,7 +47,9 @@ object RootInstaller {
     private const val INSTALL_TIMEOUT_MS = 75_000L
 
     suspend fun install(apkFile: File) {
-        if (Shell.isAppGrantedRoot() != true) {
+        // libsu reports null (unknown) on a rooted cold process: only explicit false is a denial.
+        // null/true proceed to the bounded bind below, whose explicit root shell check decides.
+        if (RootPermissionPolicy.decide(Shell.isAppGrantedRoot()) == RootPermissionPolicy.Decision.DENIED) {
             throw IOException("Root permission not granted")
         }
         withContext(Dispatchers.IO) {

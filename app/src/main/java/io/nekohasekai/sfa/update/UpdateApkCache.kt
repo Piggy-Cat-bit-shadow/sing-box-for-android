@@ -43,6 +43,9 @@ object UpdateApkCache {
 
     fun metaFileFor(apkFile: File): File = File(apkFile.parentFile, apkFile.name + META_SUFFIX)
 
+    /** Each attempt downloads into its own partial file so an old coroutine cannot delete a new one. */
+    fun partFileName(operationId: Long): String = "update-$operationId.apk.part"
+
     fun cacheKey(info: UpdateInfo): String =
         "${info.versionCode}|${info.versionName}|${info.downloadUrl}|${info.fileSize}"
 
@@ -139,10 +142,22 @@ object UpdateApkCache {
         writeIdentity(finalFile, identity)
     }
 
+    /**
+     * Removes only this updater's own partial downloads: the legacy generic `.part` names and the
+     * per-operation `update-<id>.apk.part` files. Never touches unrelated cache files.
+     */
     fun deletePartials(cacheDirectory: File) {
         File(cacheDirectory, PART_NAME).delete()
         File(cacheDirectory, PART_NAME + META_SUFFIX).delete()
         File(cacheDirectory, PART_NAME + META_SUFFIX + ".tmp").delete()
+        cacheDirectory.listFiles()?.forEach { file ->
+            if (file.isFile &&
+                file.name.startsWith("update-") &&
+                file.name.endsWith(".apk.part")
+            ) {
+                file.delete()
+            }
+        }
     }
 
     fun sha256(file: File): String {

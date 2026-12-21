@@ -2,8 +2,11 @@ package io.nekohasekai.sfa.update
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
@@ -182,6 +185,25 @@ class UpdateApkCacheTest {
         )
         assertNull(UpdateApkCache.assetAbi("https://example.invalid/JiejieBox-0.1.66-universal.apk"))
         assertNull(UpdateApkCache.assetAbi("https://example.invalid/latest.apk"))
+    }
+
+    @Test
+    fun eachOperationHasItsOwnPartialFileAndCleanupLeavesOtherFilesAlone() {
+        assertNotEquals(UpdateApkCache.partFileName(1), UpdateApkCache.partFileName(2))
+        val dir = UpdateApkCache.cacheDir(baseDir)
+        dir.mkdirs()
+        val first = File(dir, UpdateApkCache.partFileName(1)).apply { writeBytes(ByteArray(10)) }
+        val second = File(dir, UpdateApkCache.partFileName(2)).apply { writeBytes(ByteArray(12)) }
+        val legacy = File(dir, UpdateApkCache.PART_NAME).apply { writeBytes(ByteArray(8)) }
+        val user = File(dir, "user-data.bin").apply { writeText("keep me") }
+
+        UpdateApkCache.deletePartials(dir)
+
+        assertFalse("old operation's part is removed", first.exists())
+        assertFalse(second.exists())
+        assertFalse(legacy.exists())
+        assertTrue("unrelated user data is never touched", user.exists())
+        assertEquals("keep me", user.readText())
     }
 
     @Test
