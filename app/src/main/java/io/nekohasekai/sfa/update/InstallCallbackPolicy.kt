@@ -21,9 +21,13 @@ object InstallCallbackPolicy {
         data object Cancelled : Outcome
 
         data class Failed(val message: String) : Outcome
+
+        /** The receipt had no EXTRA_STATUS (or an otherwise unusable status): never a failure. */
+        data class Unknown(val reason: String) : Outcome
     }
 
-    fun classify(status: Int, message: String?): Outcome = when (status) {
+    fun classify(status: Int?, message: String?): Outcome = when (status) {
+        null -> Outcome.Unknown("Install result callback had no EXTRA_STATUS")
         STATUS_PENDING_USER_ACTION -> Outcome.PendingUserAction
         STATUS_SUCCESS -> Outcome.Success
         STATUS_FAILURE_ABORTED -> Outcome.Cancelled

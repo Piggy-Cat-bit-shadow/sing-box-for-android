@@ -33,7 +33,12 @@ class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_INSTALL_COMPLETE) return
 
-        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        // Never default a missing EXTRA_STATUS to STATUS_FAILURE: an unreadable receipt is Unknown.
+        val status: Int? = if (intent.hasExtra(PackageInstaller.EXTRA_STATUS)) {
+            intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        } else {
+            null
+        }
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
         // Operation ids are process-unique strings (UUID epoch + local counter). A broadcast from
         // a previous process, or with the legacy numeric extra, cannot collide with a new id.
@@ -89,6 +94,12 @@ class InstallResultReceiver : BroadcastReceiver() {
             is InstallCallbackPolicy.Outcome.Failed -> {
                 Log.e(TAG, "Installation failed: ${outcome.message}")
                 UpdateState.applySystemCallbackOutcome(operationId, UpdateState.InstallStatus.Failed(outcome.message))
+            }
+            is InstallCallbackPolicy.Outcome.Unknown -> {
+                Log.e(TAG, "Unknown install result: ${outcome.reason}")
+                // A committed session whose receipt cannot be parsed may have succeeded or failed:
+                // keep the journal and require explicit acknowledgement (no automatic retry).
+                UpdateState.markResultUnknown(operationId, outcome.reason)
             }
         }
     }
