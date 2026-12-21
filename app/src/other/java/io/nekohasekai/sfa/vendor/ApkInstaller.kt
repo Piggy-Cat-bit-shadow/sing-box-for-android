@@ -10,12 +10,6 @@ import io.nekohasekai.sfa.xposed.XposedActivation
 import kotlinx.coroutines.delay
 import java.io.File
 
-enum class InstallMethod {
-    PACKAGE_INSTALLER,
-    SHIZUKU,
-    ROOT,
-}
-
 object ApkInstaller {
 
     private suspend fun stopServiceIfRunning() {
@@ -32,18 +26,12 @@ object ApkInstaller {
         }
     }
 
-    fun getConfiguredMethod(): InstallMethod {
-        if (HookStatusClient.status.value?.active == true ||
-            XposedActivation.isActivated(Application.application)
-        ) {
-            return InstallMethod.ROOT
-        }
-        return if (Settings.silentInstallEnabled) {
-            InstallMethod.valueOf(Settings.silentInstallMethod)
-        } else {
-            InstallMethod.PACKAGE_INSTALLER
-        }
-    }
+    fun getConfiguredMethod(): InstallMethod = InstallBackendPolicy.resolve(
+        silentInstallEnabled = Settings.silentInstallEnabled,
+        selectedMethod = Settings.silentInstallMethod,
+        hookActive = HookStatusClient.status.value?.active == true,
+        xposedActive = XposedActivation.isActivated(Application.application),
+    )
 
     suspend fun install(context: Context, apkFile: File, method: InstallMethod = getConfiguredMethod()) {
         stopServiceIfRunning()
