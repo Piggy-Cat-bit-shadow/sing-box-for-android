@@ -81,6 +81,9 @@ object UpdateInstallFlow {
 
                 // 2. Verified cache or fresh download + archive verification.
                 val apkFile = obtainApk(context, info, operationId)
+                if (!UpdateState.isCurrentOperation(operationId)) {
+                    throw CancellationException("Install operation $operationId was cancelled or replaced")
+                }
 
                 // 3. Commit only after the archive itself has been verified.
                 UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Committing)
@@ -126,6 +129,12 @@ object UpdateInstallFlow {
         }
 
     private suspend fun obtainApk(context: Context, info: UpdateInfo, operationId: Long): File {
+        fun ensureCurrent() {
+            if (!UpdateState.isCurrentOperation(operationId)) {
+                throw CancellationException("Install operation $operationId was cancelled or replaced")
+            }
+        }
+        ensureCurrent()
         val expectedAbi = UpdateApkCache.assetAbi(info.downloadUrl)
         val cached = UpdateState.cachedApkFile.value
         if (cached != null) {
@@ -146,9 +155,11 @@ object UpdateInstallFlow {
             UpdateState.invalidateCachedApk()
         }
 
+        ensureCurrent()
         UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Downloading)
         UpdateState.isDownloading.value = true
         val downloaded = ApkDownloader().use { it.download(info, operationId) }
+        ensureCurrent()
         UpdateState.updateInstallStatus(operationId, UpdateState.InstallStatus.Verifying)
         try {
             if (UpdateApkCache.validateCachedApk(downloaded, info, BuildConfig.APPLICATION_ID, expectedAbi) == null) {
