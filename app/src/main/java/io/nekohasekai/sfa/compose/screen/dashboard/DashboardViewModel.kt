@@ -20,8 +20,8 @@ import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.AtomicConfigFile
 import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
-import io.nekohasekai.sfa.utils.HTTPClient
 import io.nekohasekai.sfa.utils.ProfileApply
+import io.nekohasekai.sfa.utils.SubscriptionFetcher
 import io.nekohasekai.sfa.utils.ReloadIdentity
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import kotlinx.coroutines.Dispatchers
@@ -400,7 +400,13 @@ class DashboardViewModel :
 
             try {
                 // Fetch remote config
-                val content = HTTPClient().use { it.getString(profile.typed.remoteURL, HTTPClient.SUBSCRIPTION_USER_AGENT) }
+                val fetched =
+                    SubscriptionFetcher.fetch(
+                        profile.typed.remoteURL,
+                        allowDirectFallback = Settings.subscriptionDirectFallback,
+                    )
+                fetched.notice?.let { sendGlobalEvent(UiEvent.Notice(it)) }
+                val content = fetched.content
                 checkConfig(content)
 
                 // Check if content changed

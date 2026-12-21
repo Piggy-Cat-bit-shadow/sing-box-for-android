@@ -16,8 +16,8 @@ import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.utils.AtomicConfigFile
-import io.nekohasekai.sfa.utils.HTTPClient
 import io.nekohasekai.sfa.utils.ProfileApply
+import io.nekohasekai.sfa.utils.SubscriptionFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -252,7 +252,13 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 var selectedProfileUpdated = false
 
                 // Fetch remote config
-                val content = HTTPClient().use { it.getString(profile.typed.remoteURL, HTTPClient.SUBSCRIPTION_USER_AGENT) }
+                val fetched =
+                    SubscriptionFetcher.fetch(
+                        profile.typed.remoteURL,
+                        allowDirectFallback = Settings.subscriptionDirectFallback,
+                    )
+                fetched.notice?.let { GlobalEventBus.tryEmit(UiEvent.Notice(it)) }
+                val content = fetched.content
                 checkConfig(content)
 
                 // Check if content changed

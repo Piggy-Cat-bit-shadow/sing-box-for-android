@@ -19,6 +19,9 @@ sealed class UiEvent {
      */
     data class ProfileUpdateReported(val report: ProfileApply.Report) : UiEvent()
 
+    /** A non-blocking notice, e.g. a subscription update that had to fall back to a direct fetch. */
+    data class Notice(val message: String) : UiEvent()
+
     data class OpenUrl(val url: String) : UiEvent()
 
     data class EditProfile(val profileId: Long) : UiEvent()

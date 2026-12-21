@@ -100,6 +100,13 @@ object Settings {
     var allowBypass by dataStore.boolean(SettingsKey.ALLOW_BYPASS) { false }
     var systemProxyEnabled by dataStore.boolean(SettingsKey.SYSTEM_PROXY_ENABLED) { true }
 
+    // Subscription updates: when the active core's HTTP/Mixed proxy path fails, may the request
+    // fall back to one direct download? Visible in Service settings; default is centralised in
+    // SubscriptionFetcher.DEFAULT_ALLOW_DIRECT_FALLBACK (lead/Codex decision).
+    var subscriptionDirectFallback by dataStore.boolean(SettingsKey.SUBSCRIPTION_DIRECT_FALLBACK) {
+        io.nekohasekai.sfa.utils.SubscriptionFetcher.DEFAULT_ALLOW_DIRECT_FALLBACK
+    }
+
     var privilegeSettingsEnabled by dataStore.boolean(SettingsKey.PRIVILEGE_SETTINGS_ENABLED) { false }
     var privilegeSettingsList by dataStore.stringSet(SettingsKey.PRIVILEGE_SETTINGS_LIST) { emptySet() }
     var privilegeSettingsInterfaceRenameEnabled by dataStore.boolean(

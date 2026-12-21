@@ -7,11 +7,14 @@ import androidx.lifecycle.viewModelScope
 import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.decodeProfileContent
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.compose.base.GlobalEventBus
+import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
+import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.utils.AtomicConfigFile
-import io.nekohasekai.sfa.utils.HTTPClient
+import io.nekohasekai.sfa.utils.SubscriptionFetcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -260,7 +263,13 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
                                     File(Uri.parse(sourceURL).path!!).readText()
                                 }
                                 sourceURL.startsWith("http://") || sourceURL.startsWith("https://") -> {
-                                    HTTPClient().use { it.getString(sourceURL, HTTPClient.SUBSCRIPTION_USER_AGENT) }
+                                    val fetched =
+                                        SubscriptionFetcher.fetch(
+                                            sourceURL,
+                                            allowDirectFallback = Settings.subscriptionDirectFallback,
+                                        )
+                                    fetched.notice?.let { GlobalEventBus.tryEmit(UiEvent.Notice(it)) }
+                                    fetched.content
                                 }
                                 else -> throw Exception("Unsupported source: $sourceURL")
                             }
@@ -301,7 +310,13 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
         typedProfile.path = configFile.path
 
         // Fetch initial config - this MUST succeed for remote profiles
-        val content = HTTPClient().use { it.getString(state.remoteUrl, HTTPClient.SUBSCRIPTION_USER_AGENT) }
+        val fetched =
+            SubscriptionFetcher.fetch(
+                state.remoteUrl,
+                allowDirectFallback = Settings.subscriptionDirectFallback,
+            )
+        fetched.notice?.let { GlobalEventBus.tryEmit(UiEvent.Notice(it)) }
+        val content = fetched.content
         checkConfig(content)
         val configContent = content
 

@@ -26,6 +26,7 @@ object SettingsKey {
 
     const val ALLOW_BYPASS = "allow_bypass"
     const val SYSTEM_PROXY_ENABLED = "system_proxy_enabled"
+    const val SUBSCRIPTION_DIRECT_FALLBACK = "subscription_direct_fallback"
 
     const val PRIVILEGE_SETTINGS_ENABLED = "hide_settings_enabled"
     const val PRIVILEGE_SETTINGS_LIST = "hide_settings_list"
