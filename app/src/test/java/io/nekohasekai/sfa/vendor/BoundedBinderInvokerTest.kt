@@ -98,6 +98,67 @@ class BoundedBinderInvokerTest {
     }
 
     @Test
+    fun boundedPoolCapsBlockedWorkersAndQueuedTaskNeverCommitsAfterItsCallerTimedOut() = runBlocking {
+        val invoker = BoundedBinderInvoker(timeoutMs = 200, maxParallelism = 2)
+        assertEquals(2, invoker.maxParallelism)
+        val entered = Array(2) { CountDownLatch(1) }
+        val release = Array(2) { CountDownLatch(1) }
+        val commits = AtomicInteger(0)
+        val first = async(Dispatchers.Default) {
+            runCatching {
+                invoker.invoke {
+                    entered[0].countDown()
+                    release[0].await(10, TimeUnit.SECONDS)
+                    commits.incrementAndGet()
+                    "one"
+                }
+            }
+        }
+        assertTrue(entered[0].await(2, TimeUnit.SECONDS))
+        val second = async(Dispatchers.Default) {
+            runCatching {
+                invoker.invoke {
+                    entered[1].countDown()
+                    release[1].await(10, TimeUnit.SECONDS)
+                    commits.incrementAndGet()
+                    "two"
+                }
+            }
+        }
+        assertTrue(entered[1].await(2, TimeUnit.SECONDS))
+
+        // Both bounded workers are blocked. The third invoke is queued; its caller still recovers at timeout.
+        val started = System.nanoTime()
+        val third = async(Dispatchers.Default) {
+            runCatching {
+                invoker.invoke {
+                    commits.incrementAndGet()
+                    "three"
+                }
+            }
+        }
+        val thirdResult = withTimeout(3_000) { third.await() }
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(thirdResult.exceptionOrNull() is InstallResultUnknownException)
+        assertTrue("queued caller must still recover at timeout (took $elapsedMs ms)", elapsedMs < 2_000)
+        assertEquals("a queued task whose caller gave up must not start a commit", 0, commits.get())
+
+        // Free one worker: the already-timed-out queued task is skipped without running its block.
+        release[0].countDown()
+        val deadline = System.nanoTime() + 2_000_000_000
+        while (invoker.staleResultCount < 1 && System.nanoTime() < deadline) Thread.sleep(10)
+        assertTrue(invoker.staleResultCount >= 1)
+        assertEquals("only the first already-started worker completed", 1, commits.get())
+
+        // A fresh invocation gets the freed worker and completes normally.
+        assertEquals("after", withTimeout(2_000) { invoker.invoke { "after" } })
+        release[1].countDown()
+        withTimeout(3_000) { first.await() }
+        withTimeout(3_000) { second.await() }
+        assertEquals("no queued/stale block ran: only the two initially started workers", 2, commits.get())
+    }
+
+    @Test
     fun timeoutAfterPrivilegedCommitBecomesUnknownRecoveryWithoutAutoRetryOrNewOpPollution() = runBlocking {
         val claim = UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.MANUAL)
         val op1 = (claim as UpdateState.InstallClaim.Claimed).operationId

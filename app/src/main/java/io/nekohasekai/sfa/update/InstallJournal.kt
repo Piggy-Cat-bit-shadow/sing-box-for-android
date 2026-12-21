@@ -51,6 +51,15 @@ data class InstallJournalRecord(
     val sessionId: Int? = null,
 )
 
+/** Distinguishes a missing record from a corrupt journal (a corrupt one must never look empty). */
+sealed interface InstallJournalRead {
+    data object Missing : InstallJournalRead
+
+    data class Present(val record: InstallJournalRecord) : InstallJournalRead
+
+    data object Corrupt : InstallJournalRead
+}
+
 /** File-backed single-record install journal (write temp then rename). */
 class InstallJournal(private val file: File) {
     private val json = Json {
@@ -59,10 +68,19 @@ class InstallJournal(private val file: File) {
     }
 
     @Synchronized
-    fun read(): InstallJournalRecord? = runCatching {
-        if (!file.isFile) return null
-        json.decodeFromString<InstallJournalRecord>(file.readText())
-    }.getOrNull()
+    fun readResult(): InstallJournalRead {
+        if (!file.isFile) return InstallJournalRead.Missing
+        val record = runCatching {
+            json.decodeFromString<InstallJournalRecord>(file.readText())
+        }.getOrNull()
+        return if (record == null || record.operationId.isBlank()) {
+            InstallJournalRead.Corrupt
+        } else {
+            InstallJournalRead.Present(record)
+        }
+    }
+
+    fun read(): InstallJournalRecord? = (readResult() as? InstallJournalRead.Present)?.record
 
     @Synchronized
     fun write(record: InstallJournalRecord) {
