@@ -610,10 +610,22 @@ class SubscriptionFetcherTest {
                     val serverThread =
                         Thread {
                             runCatching {
-                                val socket = fakeTls.accept()
-                                socket.getOutputStream().write("this is not tls\r\n".toByteArray())
-                                socket.getOutputStream().flush()
-                                socket.close()
+                                fakeTls.accept().use { socket ->
+                                    // Do not answer or close before OkHttp has parsed the CONNECT
+                                    // response and sent its ClientHello. Closing with that request
+                                    // still unread makes the OS reset the relay's upstream socket,
+                                    // which can discard the garbage and turn the expected TLS error
+                                    // into a 30 second read timeout.
+                                    val input = socket.getInputStream()
+                                    check(input.read() >= 0)
+                                    socket.getOutputStream().write("this is not tls\r\n".toByteArray())
+                                    socket.getOutputStream().flush()
+                                    // Drain the rest of the ClientHello until the client closes
+                                    // after rejecting the garbage. Otherwise the close itself can
+                                    // reset the relay before it has delivered those bytes.
+                                    val drain = ByteArray(8192)
+                                    while (input.read(drain) >= 0) {}
+                                }
                             }
                         }.apply { isDaemon = true; start() }
                     TestHttpProxy("alice", "s3cret").use { proxy ->
