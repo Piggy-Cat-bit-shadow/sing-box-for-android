@@ -1,5 +1,6 @@
 package io.nekohasekai.sfa.update
 
+import io.nekohasekai.sfa.BuildConfig
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,19 +24,22 @@ class InstallOwnershipTest {
     private lateinit var dir: File
     private lateinit var journalFile: File
 
-    private val info755 = UpdateInfo(
-        versionCode = 755,
-        versionName = "0.1.67",
-        downloadUrl = "https://example.invalid/JiejieBox-0.1.67-arm64-v8a.apk",
-        releaseUrl = "https://example.invalid/r/755",
+    // These fixtures must be newer than the installed client: InstallJournalPolicy clears a
+    // journal whose target is already installed. Deriving them from the build keeps a version bump
+    // from turning the recovery tests into "already installed" tests.
+    private val futureInfo = UpdateInfo(
+        versionCode = BuildConfig.VERSION_CODE + 1,
+        versionName = "test-next",
+        downloadUrl = "https://example.invalid/JiejieBox-test-next-arm64-v8a.apk",
+        releaseUrl = "https://example.invalid/r/test-next",
         releaseNotes = null,
         isPrerelease = false,
         fileSize = 48L,
     )
-    private val info756 = info755.copy(
-        versionCode = 756,
-        versionName = "0.1.68",
-        downloadUrl = "https://example.invalid/JiejieBox-0.1.68-arm64-v8a.apk",
+    private val laterInfo = futureInfo.copy(
+        versionCode = futureInfo.versionCode + 1,
+        versionName = "test-next-2",
+        downloadUrl = "https://example.invalid/JiejieBox-test-next-2-arm64-v8a.apk",
     )
 
     @Before
@@ -55,7 +59,7 @@ class InstallOwnershipTest {
     }
 
     private fun claim(
-        info: UpdateInfo = info755,
+        info: UpdateInfo = futureInfo,
         origin: UpdateState.InstallOrigin = UpdateState.InstallOrigin.MANUAL,
     ): UpdateState.InstallClaim = UpdateState.claimInstallOperation(info, origin)
 
@@ -75,7 +79,7 @@ class InstallOwnershipTest {
                 Thread {
                     try {
                         barrier.await()
-                        results[index] = claim(info755, origin)
+                        results[index] = claim(futureInfo, origin)
                     } catch (t: Throwable) {
                         error.set(t)
                     }
@@ -106,11 +110,11 @@ class InstallOwnershipTest {
         assertEquals(InstallJournalPhase.COMMITTED, journalRecord()!!.phase)
         assertEquals(101, journalRecord()!!.sessionId)
 
-        val worker = claim(info755, UpdateState.InstallOrigin.WORKER)
+        val worker = claim(futureInfo, UpdateState.InstallOrigin.WORKER)
         assertTrue(worker is UpdateState.InstallClaim.AlreadyInProgress)
         assertEquals(op1, (worker as UpdateState.InstallClaim.AlreadyInProgress).operationId)
         assertEquals(UpdateState.InstallStatus.Submitted, worker.status)
-        val manual = claim(info755)
+        val manual = claim(futureInfo)
         assertTrue(manual is UpdateState.InstallClaim.AlreadyInProgress)
         assertEquals("no second commit may start", 1, commits)
         assertEquals(op1, UpdateState.activeOperationId.value)
@@ -124,7 +128,7 @@ class InstallOwnershipTest {
         assertNull(journalRecord())
         UpdateState.resetInstallStatus()
         assertEquals(UpdateState.InstallStatus.Idle, status())
-        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val op2 = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals(op1, op2)
     }
 
@@ -147,7 +151,7 @@ class InstallOwnershipTest {
         assertEquals(202, pending.sessionId)
         assertEquals(InstallJournalPhase.PENDING_USER_ACTION, journalRecord()!!.phase)
         assertEquals(202, journalRecord()!!.sessionId)
-        assertTrue(claim(info755) is UpdateState.InstallClaim.AlreadyInProgress)
+        assertTrue(claim(futureInfo) is UpdateState.InstallClaim.AlreadyInProgress)
 
         assertTrue("Cancel must abandon the real session first", UpdateState.cancelActiveInstall())
         assertEquals(listOf(202), abandoned)
@@ -157,7 +161,7 @@ class InstallOwnershipTest {
         assertEquals("", UpdateState.activeOperationId.value)
 
         // The old system broadcast (status success/failure) with the old id cannot touch the new op.
-        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val op2 = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals(op1, op2)
         assertFalse(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Success))
         assertFalse(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Failed("late broadcast")))
@@ -198,7 +202,7 @@ class InstallOwnershipTest {
         UpdateState.downloadProgress.value = 0.25f
         assertTrue(UpdateState.cancelActiveInstall())
         assertEquals(UpdateState.InstallStatus.Cancelled, status())
-        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val op2 = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals("new claim after cancel must have a fresh id", op1, op2)
         assertEquals(UpdateState.InstallStatus.Downloading, status())
         assertEquals(op2, UpdateState.activeOperationId.value)
@@ -241,7 +245,7 @@ class InstallOwnershipTest {
             val t2 = Thread {
                 try {
                     barrier.await()
-                    claimed.set(claim(info756))
+                    claimed.set(claim(laterInfo))
                 } catch (t: Throwable) {
                     error.set(t)
                 }
@@ -287,8 +291,8 @@ class InstallOwnershipTest {
         assertEquals(op1, recovery.operationId)
         assertEquals(303, recovery.sessionId)
         assertTrue(status() is UpdateState.InstallStatus.Recovering)
-        assertTrue(claim(info755, UpdateState.InstallOrigin.MANUAL) is UpdateState.InstallClaim.BlockedByRecovery)
-        assertTrue(claim(info755, UpdateState.InstallOrigin.WORKER) is UpdateState.InstallClaim.BlockedByRecovery)
+        assertTrue(claim(futureInfo, UpdateState.InstallOrigin.MANUAL) is UpdateState.InstallClaim.BlockedByRecovery)
+        assertTrue(claim(futureInfo, UpdateState.InstallOrigin.WORKER) is UpdateState.InstallClaim.BlockedByRecovery)
         assertFalse("There is no live client op whose cancellation could be claimed", UpdateState.cancelActiveInstall())
         UpdateState.resetInstallStatus()
         assertTrue(status() is UpdateState.InstallStatus.Recovering)
@@ -297,7 +301,7 @@ class InstallOwnershipTest {
         assertEquals(listOf(303), abandoned)
         assertNull(journalRecord())
         assertEquals(UpdateState.InstallStatus.Idle, status())
-        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val op2 = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals("post-restart id must not collide with the dead process' id", op1, op2)
         // Legacy numeric/old id broadcast after restart cannot match the new String id.
         assertFalse(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Success))
@@ -322,12 +326,12 @@ class InstallOwnershipTest {
         recovery as InstallRecovery.UnknownResult
         assertEquals(op1, recovery.operationId)
         assertTrue(status() is UpdateState.InstallStatus.Recovering)
-        assertTrue(claim(info756, UpdateState.InstallOrigin.WORKER) is UpdateState.InstallClaim.BlockedByRecovery)
+        assertTrue(claim(laterInfo, UpdateState.InstallOrigin.WORKER) is UpdateState.InstallClaim.BlockedByRecovery)
         assertFalse(UpdateState.cancelActiveInstall())
         assertTrue("explicit user acknowledgement is required", UpdateState.acknowledgeUnknownResult())
         assertNull(journalRecord())
         assertEquals(UpdateState.InstallStatus.Idle, status())
-        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val op2 = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals(op1, op2)
     }
 
@@ -353,15 +357,31 @@ class InstallOwnershipTest {
 
     @Test
     fun journalPolicyTreatsTargetAlreadyInstalledAsCompletedAndPrivilegedAsUnknown() {
-        val pending = InstallJournalRecord("op", 755, "0.1.67", "k", InstallJournalPhase.PENDING_USER_ACTION, 11)
-        assertNull(InstallJournalPolicy.recoveryFor(pending, 755))
-        assertTrue(InstallJournalPolicy.recoveryFor(pending, 754) is InstallRecovery.PendingSystemSession)
+        val installed = BuildConfig.VERSION_CODE
+        val pending = InstallJournalRecord(
+            "op",
+            installed,
+            "test-current",
+            "k",
+            InstallJournalPhase.PENDING_USER_ACTION,
+            11,
+        )
+        assertNull(InstallJournalPolicy.recoveryFor(pending, installed))
+        assertTrue(
+            InstallJournalPolicy.recoveryFor(pending, installed - 1) is InstallRecovery.PendingSystemSession,
+        )
         val privileged = pending.copy(phase = InstallJournalPhase.PRIVILEGED_STARTED, sessionId = null)
-        assertTrue(InstallJournalPolicy.recoveryFor(privileged, 754) is InstallRecovery.UnknownResult)
+        assertTrue(
+            InstallJournalPolicy.recoveryFor(privileged, installed - 1) is InstallRecovery.UnknownResult,
+        )
         val unknown = pending.copy(phase = InstallJournalPhase.UNKNOWN_RESULT, sessionId = null)
-        assertTrue(InstallJournalPolicy.recoveryFor(unknown, 754) is InstallRecovery.UnknownResult)
+        assertTrue(
+            InstallJournalPolicy.recoveryFor(unknown, installed - 1) is InstallRecovery.UnknownResult,
+        )
         val noSessionPrepared = pending.copy(phase = InstallJournalPhase.PREPARED, sessionId = null)
-        assertTrue(InstallJournalPolicy.recoveryFor(noSessionPrepared, 754) is InstallRecovery.UnknownResult)
+        assertTrue(
+            InstallJournalPolicy.recoveryFor(noSessionPrepared, installed - 1) is InstallRecovery.UnknownResult,
+        )
     }
 
     @Test
@@ -383,7 +403,7 @@ class InstallOwnershipTest {
         assertNull(UpdateState.pendingUserAction.value)
 
         // Old operation ids remain stale after a new claim.
-        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val op2 = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals(op1, op2)
         assertFalse(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Success))
         assertFalse(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Failed("late")))
@@ -404,7 +424,7 @@ class InstallOwnershipTest {
         assertEquals(UpdateState.InstallStatus.Cancelled, status())
         assertNull(UpdateState.pendingUserAction.value)
         assertNull(journalRecord())
-        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val op2 = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals(op1, op2)
         assertEquals(UpdateState.InstallStatus.Downloading, status())
     }
@@ -419,7 +439,7 @@ class InstallOwnershipTest {
         // Deterministic interleaving: old op is cancelled while "verifying"; new op claims and
         // publishes its own validated cache pointer.
         assertTrue(UpdateState.cancelActiveInstall())
-        val newOp = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val newOp = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         val newFile = File(dir, "new-validated-artifact.apk")
         assertTrue(UpdateState.publishApkPathIfCurrent(newOp, newFile))
         assertEquals(newFile, UpdateState.cachedApkFile.value)
@@ -450,7 +470,7 @@ class InstallOwnershipTest {
         val pointer = File(dir, "old-owners-validated.apk")
         assertTrue(UpdateState.publishApkPathIfCurrent(oldOp, pointer))
         assertTrue(UpdateState.cancelActiveInstall())
-        val newOp = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val newOp = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertFalse(
             "a new op must not invalidate a pointer still owned by another operation",
             UpdateState.invalidateCachedApkIfCurrent(newOp),
@@ -483,7 +503,7 @@ class InstallOwnershipTest {
 
         // After reset + new claim, old op ids are stale and cannot touch the new operation.
         UpdateState.resetInstallStatus()
-        val op2 = (claim(info756) as UpdateState.InstallClaim.Claimed).operationId
+        val op2 = (claim(laterInfo) as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals(op1, op2)
         assertFalse(UpdateState.applySystemCallbackOutcome(op1, UpdateState.InstallStatus.Cancelled))
         assertEquals(UpdateState.InstallStatus.Downloading, status())
@@ -529,12 +549,12 @@ class InstallOwnershipTest {
             recovery as InstallRecovery.UnknownResult
             assertEquals("corrupt-journal", recovery.operationId)
             assertTrue(status() is UpdateState.InstallStatus.Recovering)
-            assertTrue(claim(info755) is UpdateState.InstallClaim.BlockedByRecovery)
-            assertTrue(claim(info755, UpdateState.InstallOrigin.WORKER) is UpdateState.InstallClaim.BlockedByRecovery)
+            assertTrue(claim(futureInfo) is UpdateState.InstallClaim.BlockedByRecovery)
+            assertTrue(claim(futureInfo, UpdateState.InstallOrigin.WORKER) is UpdateState.InstallClaim.BlockedByRecovery)
             assertTrue(UpdateState.acknowledgeUnknownResult())
             assertFalse(journalFile.exists())
             assertEquals(UpdateState.InstallStatus.Idle, status())
-            assertTrue(claim(info755) is UpdateState.InstallClaim.Claimed)
+            assertTrue(claim(futureInfo) is UpdateState.InstallClaim.Claimed)
         }
     }
 

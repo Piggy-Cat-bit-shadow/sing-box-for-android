@@ -1,5 +1,6 @@
 package io.nekohasekai.sfa.vendor
 
+import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.update.InstallJournal
 import io.nekohasekai.sfa.update.InstallJournalPhase
 import io.nekohasekai.sfa.update.InstallRecovery
@@ -31,11 +32,13 @@ import java.util.concurrent.atomic.AtomicInteger
 class BoundedBinderInvokerTest {
     private lateinit var dir: File
     private lateinit var journalFile: File
-    private val info755 = UpdateInfo(
-        versionCode = 755,
-        versionName = "0.1.67",
-        downloadUrl = "https://example.invalid/JiejieBox-0.1.67-arm64-v8a.apk",
-        releaseUrl = "https://example.invalid/r/755",
+    // The recovery policy clears a journal whose target is already installed; keep this fixture
+    // ahead of the app version so a version bump does not silently change what this test covers.
+    private val futureInfo = UpdateInfo(
+        versionCode = BuildConfig.VERSION_CODE + 1,
+        versionName = "test-next",
+        downloadUrl = "https://example.invalid/JiejieBox-test-next-arm64-v8a.apk",
+        releaseUrl = "https://example.invalid/r/test-next",
         releaseNotes = null,
         isPrerelease = false,
         fileSize = 48L,
@@ -160,7 +163,7 @@ class BoundedBinderInvokerTest {
 
     @Test
     fun timeoutAfterPrivilegedCommitBecomesUnknownRecoveryWithoutAutoRetryOrNewOpPollution() = runBlocking {
-        val claim = UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.MANUAL)
+        val claim = UpdateState.claimInstallOperation(futureInfo, UpdateState.InstallOrigin.MANUAL)
         val op1 = (claim as UpdateState.InstallClaim.Claimed).operationId
         assertTrue(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Committing))
         assertTrue(UpdateState.markCommitStarted(op1))
@@ -196,11 +199,11 @@ class BoundedBinderInvokerTest {
 
         // No automatic retry: Worker/manual claims are blocked while recovery is unresolved.
         assertTrue(
-            UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.WORKER)
+            UpdateState.claimInstallOperation(futureInfo, UpdateState.InstallOrigin.WORKER)
                 is UpdateState.InstallClaim.BlockedByRecovery,
         )
         assertTrue(
-            UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.MANUAL)
+            UpdateState.claimInstallOperation(futureInfo, UpdateState.InstallOrigin.MANUAL)
                 is UpdateState.InstallClaim.BlockedByRecovery,
         )
         assertEquals("timeout itself must not send a second commit", 0, commitAttempts.get())
@@ -220,7 +223,7 @@ class BoundedBinderInvokerTest {
         // Explicit acknowledgement is required; then a new id may be claimed and old results ignored.
         assertTrue(UpdateState.acknowledgeUnknownResult())
         assertEquals(UpdateState.InstallStatus.Idle, UpdateState.installStatus.value)
-        val op2 = (UpdateState.claimInstallOperation(info755, UpdateState.InstallOrigin.MANUAL)
+        val op2 = (UpdateState.claimInstallOperation(futureInfo, UpdateState.InstallOrigin.MANUAL)
             as UpdateState.InstallClaim.Claimed).operationId
         assertNotEquals(op1, op2)
         assertFalse(UpdateState.updateInstallStatus(op1, UpdateState.InstallStatus.Success))
