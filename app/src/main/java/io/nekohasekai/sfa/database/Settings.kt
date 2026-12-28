@@ -18,6 +18,8 @@ import io.nekohasekai.sfa.ktx.long
 import io.nekohasekai.sfa.ktx.map
 import io.nekohasekai.sfa.ktx.string
 import io.nekohasekai.sfa.ktx.stringSet
+import io.nekohasekai.sfa.update.FDroidMirror
+import io.nekohasekai.sfa.update.resolveFDroidMirror
 import io.nekohasekai.sfa.vendor.DefaultSilentInstallMethodPolicy
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
@@ -61,8 +63,21 @@ object Settings {
     var silentInstallMethod by dataStore.string(SettingsKey.SILENT_INSTALL_METHOD) {
         DefaultSilentInstallMethodPolicy.default(Build.VERSION.SDK_INT, BuildConfig.FLAVOR)
     }
-    var fdroidMirrorUrl by dataStore.string(SettingsKey.FDROID_MIRROR_URL) { "https://f-droid.org/repo" }
     var fdroidCustomMirrors by dataStore.stringSet(SettingsKey.FDROID_CUSTOM_MIRRORS) { emptySet() }
+    var fdroidMirror: FDroidMirror
+        get() {
+            val resolution = resolveFDroidMirror(
+                storedUrl = dataStore.getString(SettingsKey.FDROID_MIRROR_URL),
+                builtin = FDroidMirror.builtin,
+                customEntries = fdroidCustomMirrors,
+                defaultMirror = { FDroidMirror.default },
+            )
+            if (resolution.clearStoredUrl) {
+                dataStore.remove(SettingsKey.FDROID_MIRROR_URL)
+            }
+            return resolution.mirror
+        }
+        set(value) = dataStore.putString(SettingsKey.FDROID_MIRROR_URL, value.url)
     var autoUpdateEnabled by dataStore.boolean(SettingsKey.AUTO_UPDATE_ENABLED) { false }
     var dynamicNotification by dataStore.boolean(SettingsKey.DYNAMIC_NOTIFICATION) { true }
     var disableDeprecatedWarnings by dataStore.boolean(SettingsKey.DISABLE_DEPRECATED_WARNINGS) { false }
