@@ -527,6 +527,14 @@ interface PlatformInterfaceWrapper : PlatformInterface {
             }
         } ?: throw IllegalStateException("auto-redirect handler closed")
 
+        override fun getRedirectPacket(): ParcelFileDescriptor = handle.use {
+            try {
+                ParcelFileDescriptor.adoptFd(it.redirectPacketFileDescriptor())
+            } catch (e: Exception) {
+                throw IllegalStateException(e.message ?: e.toString())
+            }
+        } ?: throw IllegalStateException("auto-redirect handler closed")
+
         override fun getRouteAddressSet(): ParcelFileDescriptor = handle.use {
             try {
                 ParcelFileDescriptor.adoptFd(it.routeAddressSetFileDescriptor())
