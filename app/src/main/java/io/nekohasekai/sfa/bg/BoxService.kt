@@ -24,7 +24,6 @@ import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformEvents
-import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.discardPowerReportDraft
 import io.nekohasekai.libbox.newCommandServer
@@ -58,7 +57,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class BoxService(private val service: Service, private val platformInterface: PlatformInterface) : CommandServerHandler {
+class BoxService(private val service: Service, private val platformInterface: PlatformInterfaceWrapper) : CommandServerHandler {
     companion object {
         private const val PROFILE_UPDATE_INTERVAL = 15L * 60 * 1000 // 15 minutes in milliseconds
         private const val TAG = "BoxService"
@@ -203,6 +202,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
             throw e
         }
         commandServer.setPlatformAutoRedirectPreparer(RootAutoRedirectPreparer)
+        commandServer.setPlatformAutoRedirectPacketHandler(platformInterface)
         this.commandServer = commandServer
         ActiveCoreRuntime.attachCommandServer(commandServer)
         // Created after start() so the sink lives strictly inside the server's lifetime. The call

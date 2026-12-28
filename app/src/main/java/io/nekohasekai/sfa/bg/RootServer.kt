@@ -10,14 +10,14 @@ import android.os.RemoteCallbackList
 import android.os.RemoteException
 import android.util.Log
 import com.topjohnwu.superuser.ipc.RootService
-import io.nekohasekai.libbox.AutoRedirectHandler
+import io.nekohasekai.libbox.AutoRedirectHandlerWithPacket
 import io.nekohasekai.libbox.AutoRedirectSessionRef
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSessionRef
 import io.nekohasekai.libbox.NeighborSubscription
 import io.nekohasekai.libbox.NeighborUpdateListener
 import io.nekohasekai.libbox.ShellSessionRef
-import io.nekohasekai.libbox.newAutoRedirectService
+import io.nekohasekai.libbox.newAutoRedirectServiceWithPacket
 import io.nekohasekai.libbox.newBridgeService
 import io.nekohasekai.libbox.openNativePipeSession
 import io.nekohasekai.libbox.openNativeShellSession
@@ -256,9 +256,9 @@ class RootServer : RootService() {
 
         private fun startAutoRedirectLocked(options: ByteArray, handler: IAutoRedirectHandler): IAutoRedirectSession {
             val session = checkNotNull(
-                newAutoRedirectService(
+                newAutoRedirectServiceWithPacket(
                     options,
-                    object : AutoRedirectHandler {
+                    object : AutoRedirectHandlerWithPacket {
                         override fun writeLog(level: Int, message: String) {
                             try {
                                 handler.writeLog(level, message)

@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.system.OsConstants
 import android.util.Log
 import io.nekohasekai.libbox.AutoRedirectHandlerRef
+import io.nekohasekai.libbox.AutoRedirectHandlerWithPacketRef
 import io.nekohasekai.libbox.AutoRedirectSession
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
@@ -24,6 +25,7 @@ import io.nekohasekai.libbox.InterfaceTypeWIFI
 import io.nekohasekai.libbox.InterfaceUpdateListenerRef
 import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.NeighborUpdateListenerRef
+import io.nekohasekai.libbox.PlatformAutoRedirectPacketHandler
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.ShellSession
@@ -151,7 +153,7 @@ internal class CloseableLease<T : AutoCloseable>(val value: T) {
     }
 }
 
-interface PlatformInterfaceWrapper : PlatformInterface {
+interface PlatformInterfaceWrapper : PlatformInterface, PlatformAutoRedirectPacketHandler {
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -477,6 +479,32 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     }
 
     override fun createAutoRedirect(options: ByteArray, handler: AutoRedirectHandlerRef?): AutoRedirectSession {
+        val binderHandler = LegacyAutoRedirectHandlerBinder(requireNotNull(handler))
+        val session = try {
+            runBlocking(Dispatchers.IO) {
+                RootClient.startAutoRedirect(options, binderHandler)
+            }
+        } catch (e: Throwable) {
+            binderHandler.handle.close()
+            throw e
+        }
+        return try {
+            RootAutoRedirectSessionWrapper(session) { binderHandler.handle.close() }
+        } catch (e: Throwable) {
+            try {
+                session.close()
+            } catch (_: DeadObjectException) {
+            } finally {
+                binderHandler.handle.close()
+            }
+            throw e
+        }
+    }
+
+    override fun createAutoRedirectWithPacket(
+        options: ByteArray,
+        handler: AutoRedirectHandlerWithPacketRef?,
+    ): AutoRedirectSession {
         val binderHandler = AutoRedirectHandlerBinder(requireNotNull(handler))
         val session = try {
             runBlocking(Dispatchers.IO) {
@@ -487,7 +515,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
             throw e
         }
         return try {
-            RootAutoRedirectSessionWrapper(session, binderHandler)
+            RootAutoRedirectSessionWrapper(session) { binderHandler.handle.close() }
         } catch (e: Throwable) {
             try {
                 session.close()
@@ -500,7 +528,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     }
 
     private class AutoRedirectHandlerBinder(
-        handler: AutoRedirectHandlerRef,
+        handler: AutoRedirectHandlerWithPacketRef,
     ) : IAutoRedirectHandler.Stub() {
         val handle = CloseableLease(handler)
 
@@ -544,12 +572,49 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         } ?: throw IllegalStateException("auto-redirect handler closed")
     }
 
+    private class LegacyAutoRedirectHandlerBinder(
+        handler: AutoRedirectHandlerRef,
+    ) : IAutoRedirectHandler.Stub() {
+        val handle = CloseableLease(handler)
+
+        override fun writeLog(level: Int, message: String?) {
+            handle.use { it.writeLog(level, message ?: "") }
+        }
+
+        override fun getJudgeFlow(): ParcelFileDescriptor = handle.use {
+            try {
+                ParcelFileDescriptor.adoptFd(it.judgeFlowFileDescriptor())
+            } catch (e: Exception) {
+                throw IllegalStateException(e.message ?: e.toString())
+            }
+        } ?: throw IllegalStateException("auto-redirect handler closed")
+
+        override fun getRedirectListener(): ParcelFileDescriptor = handle.use {
+            try {
+                ParcelFileDescriptor.adoptFd(it.redirectListenerFileDescriptor())
+            } catch (e: Exception) {
+                throw IllegalStateException(e.message ?: e.toString())
+            }
+        } ?: throw IllegalStateException("auto-redirect handler closed")
+
+        override fun getRedirectPacket(): ParcelFileDescriptor =
+            throw IllegalStateException("auto-redirect packet handler is unavailable in the legacy handler")
+
+        override fun getRouteAddressSet(): ParcelFileDescriptor = handle.use {
+            try {
+                ParcelFileDescriptor.adoptFd(it.routeAddressSetFileDescriptor())
+            } catch (e: Exception) {
+                throw IllegalStateException(e.message ?: e.toString())
+            }
+        } ?: throw IllegalStateException("auto-redirect handler closed")
+    }
+
     // Without a bypass flag on the queue rules, a root process dying while the
     // VPN is up leaves every new flow of VPN apps dropped in the kernel, so the
     // service is stopped instead of running with a dead network.
     private class RootAutoRedirectSessionWrapper(
         private val session: IAutoRedirectSession,
-        private val handler: AutoRedirectHandlerBinder,
+        private val closeHandler: () -> Unit,
     ) : AutoRedirectSession,
         IBinder.DeathRecipient {
         init {
@@ -572,7 +637,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                 session.close()
             } catch (_: DeadObjectException) {
             } finally {
-                handler.handle.close()
+                closeHandler()
             }
         }
 
