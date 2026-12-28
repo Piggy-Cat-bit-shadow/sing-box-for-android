@@ -1,9 +1,11 @@
 package io.nekohasekai.sfa.bg
 
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import io.nekohasekai.libbox.InterfaceUpdateListenerRef
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.vendor.DefaultNetworkVpnPolicy
 import java.net.NetworkInterface
 
 /**
@@ -33,15 +35,26 @@ object DefaultNetworkMonitor {
     private const val RESOLUTION_ATTEMPTS = 10
 
     suspend fun start() {
+        defaultNetwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Application.connectivity.activeNetwork?.takeUnless(::isVPN)
+        } else {
+            null
+        }
         DefaultNetworkListener.start(this) {
             defaultNetwork = it
             checkDefaultInterfaceUpdate(it)
         }
-        defaultNetwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Application.connectivity.activeNetwork
-        } else {
-            DefaultNetworkListener.get()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            defaultNetwork = DefaultNetworkListener.get()
         }
+    }
+
+    private fun isVPN(network: Network): Boolean {
+        val capabilities = Application.connectivity.getNetworkCapabilities(network)
+        return DefaultNetworkVpnPolicy.isVpn(
+            hasNetworkCapabilities = capabilities != null,
+            hasVpnTransport = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true,
+        )
     }
 
     suspend fun stop() {
