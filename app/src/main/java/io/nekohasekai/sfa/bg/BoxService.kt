@@ -203,6 +203,7 @@ private fun recordPlatformFact(event: String, value: Any?) {
         }
         commandServer.setPlatformAutoRedirectPreparer(RootAutoRedirectPreparer)
         commandServer.setPlatformAutoRedirectPacketHandler(platformInterface)
+        commandServer.setPlatformShellSessionWithStderr(platformInterface)
         this.commandServer = commandServer
         ActiveCoreRuntime.attachCommandServer(commandServer)
         // Created after start() so the sink lives strictly inside the server's lifetime. The call

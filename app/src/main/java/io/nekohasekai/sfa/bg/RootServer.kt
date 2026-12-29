@@ -16,11 +16,11 @@ import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSessionRef
 import io.nekohasekai.libbox.NeighborSubscription
 import io.nekohasekai.libbox.NeighborUpdateListener
-import io.nekohasekai.libbox.ShellSessionRef
+import io.nekohasekai.libbox.ShellSessionWithStderrRef
 import io.nekohasekai.libbox.newAutoRedirectServiceWithPacket
 import io.nekohasekai.libbox.newBridgeService
-import io.nekohasekai.libbox.openNativePipeSession
-import io.nekohasekai.libbox.openNativeShellSession
+import io.nekohasekai.libbox.openNativePipeSessionWithStderr
+import io.nekohasekai.libbox.openNativeShellSessionWithStderr
 import io.nekohasekai.libbox.subscribeNeighborTable
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.vendor.PrivilegedServiceUtils
@@ -185,7 +185,7 @@ class RootServer : RootService() {
             val isPipe = term.isNullOrEmpty()
             val session = checkNotNull(
                 if (isPipe) {
-                    openNativePipeSession(
+                    openNativePipeSessionWithStderr(
                         shell,
                         cwd,
                         argsList,
@@ -195,7 +195,7 @@ class RootServer : RootService() {
                         groupsList,
                     )
                 } else {
-                    openNativeShellSession(
+                    openNativeShellSessionWithStderr(
                         shell,
                         cwd,
                         argsList,
@@ -431,10 +431,15 @@ class RootServer : RootService() {
     }
 
     private class RootShellSession(
-        private val session: ShellSessionRef,
+        private val session: ShellSessionWithStderrRef,
     ) : IRootShellSession.Stub() {
 
         override fun getMasterFD(): ParcelFileDescriptor = ParcelFileDescriptor.fromFd(session.masterFD())
+
+        override fun getStderrFD(): ParcelFileDescriptor? {
+            val fd = session.stderrFD()
+            return if (fd >= 0) ParcelFileDescriptor.fromFd(fd) else null
+        }
 
         override fun resize(rows: Int, cols: Int) {
             session.resize(rows, cols)

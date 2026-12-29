@@ -27,13 +27,18 @@ import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.NeighborUpdateListenerRef
 import io.nekohasekai.libbox.PlatformAutoRedirectPacketHandler
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformShellSessionWithStderr
 import io.nekohasekai.libbox.PlatformUser
 import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.ShellSessionRef
+import io.nekohasekai.libbox.ShellSessionWithStderr
+import io.nekohasekai.libbox.ShellSessionWithStderrRef
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import io.nekohasekai.libbox.openNativePipeSession
+import io.nekohasekai.libbox.openNativePipeSessionWithStderr
 import io.nekohasekai.libbox.openNativeShellSession
+import io.nekohasekai.libbox.openNativeShellSessionWithStderr
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.constant.Action
 import io.nekohasekai.sfa.vendor.PackageQueryManager
@@ -153,7 +158,7 @@ internal class CloseableLease<T : AutoCloseable>(val value: T) {
     }
 }
 
-interface PlatformInterfaceWrapper : PlatformInterface, PlatformAutoRedirectPacketHandler {
+interface PlatformInterfaceWrapper : PlatformInterface, PlatformAutoRedirectPacketHandler, PlatformShellSessionWithStderr {
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -402,6 +407,65 @@ interface PlatformInterfaceWrapper : PlatformInterface, PlatformAutoRedirectPack
                 },
             )
             return NativeShellSessionWrapper(nativeSession)
+        }
+        val rootSession = runBlocking(Dispatchers.IO) {
+            RootClient.openShellSession(
+                user.username,
+                command,
+                environ.toTypedArray(),
+                term,
+                rows,
+                cols,
+            )
+        }
+        return RootShellSessionWrapper(rootSession)
+    }
+
+    override fun openShellSessionWithStderr(
+        user: PlatformUser,
+        command: String,
+        environ: List<String>,
+        term: String,
+        rows: Int,
+        cols: Int,
+    ): ShellSessionWithStderr {
+        if (user.uid == Process.myUid()) {
+            val resolved = ResolvedUser(user.username, user.uid, user.gid, user.homeDir)
+            val shell = UserResolver.findShell(resolved)
+            val shellEnv = buildBasicEnvironment(environ.toTypedArray(), shell, resolved.homeDir, term)
+            val args = if (command.isEmpty()) {
+                listOf("-" + File(shell).name)
+            } else {
+                listOf(File(shell).name, "-c", command)
+            }
+            val envList = shellEnv.toList()
+            val nativeSession = checkNotNull(
+                if (term.isEmpty()) {
+                    openNativePipeSessionWithStderr(
+                        shell,
+                        resolved.homeDir,
+                        args,
+                        envList,
+                        -1,
+                        -1,
+                        emptyList(),
+                    )
+                } else {
+                    openNativeShellSessionWithStderr(
+                        shell,
+                        resolved.homeDir,
+                        args,
+                        envList,
+                        term,
+                        rows,
+                        cols,
+                        -1,
+                        -1,
+                        emptyList(),
+                    )
+                },
+            )
+            return NativeShellSessionWithStderrWrapper(nativeSession)
         }
         val rootSession = runBlocking(Dispatchers.IO) {
             RootClient.openShellSession(
@@ -728,12 +792,37 @@ interface PlatformInterfaceWrapper : PlatformInterface, PlatformAutoRedirectPack
         }
     }
 
+    private class NativeShellSessionWithStderrWrapper(
+        private val session: ShellSessionWithStderrRef,
+    ) : ShellSessionWithStderr {
+        override fun masterFD(): Int = session.masterFD()
+
+        override fun stderrFD(): Int = session.stderrFD()
+
+        override fun resize(rows: Int, cols: Int) {
+            session.resize(rows, cols)
+        }
+
+        override fun signal(signal: Int) {
+            session.signal(signal)
+        }
+
+        override fun waitExit(): Int = session.waitExit()
+
+        override fun close() {
+            session.use { it.goClose() }
+        }
+    }
+
     private class RootShellSessionWrapper(
         private val rootSession: IRootShellSession,
-    ) : ShellSession {
+    ) : ShellSession, ShellSessionWithStderr {
         private val masterPfd: ParcelFileDescriptor = rootSession.masterFD
+        private val stderrPfd: ParcelFileDescriptor? = rootSession.stderrFD
 
         override fun masterFD(): Int = masterPfd.fd
+
+        override fun stderrFD(): Int = stderrPfd?.fd ?: -1
 
         override fun resize(rows: Int, cols: Int) {
             rootSession.resize(rows, cols)
@@ -747,6 +836,7 @@ interface PlatformInterfaceWrapper : PlatformInterface, PlatformAutoRedirectPack
 
         override fun close() {
             masterPfd.close()
+            stderrPfd?.close()
             rootSession.close()
         }
     }
