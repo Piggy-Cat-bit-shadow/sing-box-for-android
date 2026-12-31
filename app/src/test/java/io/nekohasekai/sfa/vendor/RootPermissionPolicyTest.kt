@@ -1,7 +1,9 @@
 package io.nekohasekai.sfa.vendor
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -27,5 +29,21 @@ class RootPermissionPolicyTest {
         assertEquals(true, oldGateWouldRejectNull)
         // New policy: only explicit false is rejected; null goes to the bounded probe.
         assertNotEquals(RootPermissionPolicy.Decision.DENIED, RootPermissionPolicy.decide(null))
+    }
+
+    @Test
+    fun unknownGrantStateDoesNotDenyRootPackageQueries() {
+        val rootDenied = RootPermissionPolicy.decide(null) == RootPermissionPolicy.Decision.DENIED
+        assertFalse(rootDenied)
+        assertTrue(!rootDenied)
+    }
+
+    @Test
+    fun rootPackageQueriesAreDeniedOnlyAfterExplicitFalse() {
+        val grantedDenied = RootPermissionPolicy.decide(true) == RootPermissionPolicy.Decision.DENIED
+        val denied = RootPermissionPolicy.decide(false) == RootPermissionPolicy.Decision.DENIED
+        assertFalse(grantedDenied)
+        assertTrue(denied)
+        assertFalse(!denied)
     }
 }

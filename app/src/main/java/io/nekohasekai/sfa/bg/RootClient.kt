@@ -12,6 +12,7 @@ import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.ipc.RootService
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
+import io.nekohasekai.sfa.vendor.RootPermissionPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,13 +79,13 @@ object RootClient {
         }
     }
 
-    val rootGranted: Boolean
-        get() = Shell.isAppGrantedRoot() == true
+    val rootDenied: Boolean
+        get() = RootPermissionPolicy.decide(Shell.isAppGrantedRoot()) == RootPermissionPolicy.Decision.DENIED
 
     suspend fun bindService(): IRootService = connectionMutex.withLock {
         service?.let { return it }
 
-        if (Shell.isAppGrantedRoot() == false) {
+        if (rootDenied) {
             throw IOException("permission denied")
         }
 

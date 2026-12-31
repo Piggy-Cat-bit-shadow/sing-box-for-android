@@ -11,17 +11,17 @@ import android.os.RemoteCallbackList
 import android.os.RemoteException
 import android.util.Log
 import com.topjohnwu.superuser.ipc.RootService
-import io.nekohasekai.libbox.AutoRedirectHandler
+import io.nekohasekai.libbox.AutoRedirectHandlerWithPacket
 import io.nekohasekai.libbox.AutoRedirectSessionRef
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSessionRef
 import io.nekohasekai.libbox.NeighborSubscription
 import io.nekohasekai.libbox.NeighborUpdateListener
-import io.nekohasekai.libbox.ShellSessionRef
-import io.nekohasekai.libbox.newAutoRedirectService
+import io.nekohasekai.libbox.ShellSessionWithStderrRef
+import io.nekohasekai.libbox.newAutoRedirectServiceWithPacket
 import io.nekohasekai.libbox.newBridgeService
-import io.nekohasekai.libbox.openNativePipeSession
-import io.nekohasekai.libbox.openNativeShellSession
+import io.nekohasekai.libbox.openNativePipeSessionWithStderr
+import io.nekohasekai.libbox.openNativeShellSessionWithStderr
 import io.nekohasekai.libbox.subscribeNeighborTable
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.vendor.PrivilegedServiceUtils
@@ -190,7 +190,7 @@ class RootServer : RootService() {
             val isPipe = term.isNullOrEmpty()
             val session = checkNotNull(
                 if (isPipe) {
-                    openNativePipeSession(
+                    openNativePipeSessionWithStderr(
                         shell,
                         cwd,
                         argsList,
@@ -200,7 +200,7 @@ class RootServer : RootService() {
                         groupsList,
                     )
                 } else {
-                    openNativeShellSession(
+                    openNativeShellSessionWithStderr(
                         shell,
                         cwd,
                         argsList,
@@ -261,9 +261,9 @@ class RootServer : RootService() {
 
         private fun startAutoRedirectLocked(options: ByteArray, handler: IAutoRedirectHandler): IAutoRedirectSession {
             val session = checkNotNull(
-                newAutoRedirectService(
+                newAutoRedirectServiceWithPacket(
                     options,
-                    object : AutoRedirectHandler {
+                    object : AutoRedirectHandlerWithPacket {
                         override fun writeLog(level: Int, message: String) {
                             try {
                                 handler.writeLog(level, message)
@@ -283,6 +283,14 @@ class RootServer : RootService() {
                             val listener = handler.redirectListener
                                 ?: throw IOException("no redirect listener")
                             listener.detachFd()
+                        } catch (e: RemoteException) {
+                            throw IOException(e)
+                        }
+
+                        override fun redirectPacketFileDescriptor(): Int = try {
+                            val packet = handler.redirectPacket
+                                ?: throw IOException("no redirect packet socket")
+                            packet.detachFd()
                         } catch (e: RemoteException) {
                             throw IOException(e)
                         }
@@ -436,7 +444,7 @@ class RootServer : RootService() {
     }
 
     private class RootShellSession(
-        private val session: ShellSessionRef,
+        private val session: ShellSessionWithStderrRef,
     ) : IRootShellSession.Stub() {
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean = marshalBinderTransaction(flags) {
@@ -444,6 +452,11 @@ class RootServer : RootService() {
         }
 
         override fun getMasterFD(): ParcelFileDescriptor = ParcelFileDescriptor.fromFd(session.masterFD())
+
+        override fun getStderrFD(): ParcelFileDescriptor? {
+            val fd = session.stderrFD()
+            return if (fd >= 0) ParcelFileDescriptor.fromFd(fd) else null
+        }
 
         override fun resize(rows: Int, cols: Int) {
             session.resize(rows, cols)
