@@ -95,7 +95,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.NavController
-import io.nekohasekai.libbox.getFDroidMirrors
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.R
@@ -907,23 +906,8 @@ fun AppSettingsScreen(
                             )
                         },
                         supportingContent = {
-                            val mirrorUrl = Settings.fdroidMirrorUrl
-                            val mirrorName = remember(mirrorUrl) {
-                                var name = getFDroidMirrors().firstOrNull { it.url == mirrorUrl }?.name
-                                if (name == null) {
-                                    val customMirrors = Settings.fdroidCustomMirrors
-                                    for (entry in customMirrors) {
-                                        val parts = entry.split("|", limit = 2)
-                                        if (parts.size == 2 && parts[1] == mirrorUrl) {
-                                            name = parts[0]
-                                            break
-                                        }
-                                    }
-                                }
-                                name ?: mirrorUrl
-                            }
                             Text(
-                                mirrorName,
+                                Settings.fdroidMirror.name,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         },

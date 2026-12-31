@@ -51,24 +51,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import io.nekohasekai.libbox.getFDroidMirrors
 import io.nekohasekai.libbox.pingFDroidMirror
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.update.FDroidMirror
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private data class MirrorEntry(
-    val url: String,
-    val name: String,
-    val country: String,
-    val isCustom: Boolean = false,
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,7 +81,7 @@ fun FDroidMirrorScreen(navController: NavController) {
     }
 
     val scope = rememberCoroutineScope()
-    var selectedMirrorUrl by remember { mutableStateOf(Settings.fdroidMirrorUrl) }
+    var selectedMirrorUrl by remember { mutableStateOf(Settings.fdroidMirror.url) }
     var isTesting by remember { mutableStateOf(false) }
     val latencyResults = remember { mutableStateMapOf<String, Int>() }
     val latencyErrors = remember { mutableStateMapOf<String, Boolean>() }
@@ -99,28 +92,16 @@ fun FDroidMirrorScreen(navController: NavController) {
     val invalidUrlMessage = stringResource(R.string.fdroid_mirror_invalid_url)
     var customMirrors by remember { mutableStateOf(Settings.fdroidCustomMirrors) }
 
-    val builtinMirrors = remember {
-        getFDroidMirrors().map { mirror ->
-            MirrorEntry(url = mirror.url, name = mirror.name, country = mirror.country)
-        }
-    }
-
+    val builtinMirrors = FDroidMirror.builtin
     val parsedCustomMirrors = remember(customMirrors) {
-        customMirrors.map { entry ->
-            val parts = entry.split("|", limit = 2)
-            if (parts.size == 2) {
-                MirrorEntry(url = parts[1], name = parts[0], country = "", isCustom = true)
-            } else {
-                MirrorEntry(url = entry, name = entry, country = "", isCustom = true)
-            }
-        }
+        customMirrors.associateWith(FDroidMirror::fromCustom)
     }
 
-    val allMirrors = builtinMirrors + parsedCustomMirrors
+    val allMirrors = builtinMirrors + parsedCustomMirrors.values
 
-    fun selectMirror(url: String) {
-        selectedMirrorUrl = url
-        Settings.fdroidMirrorUrl = url
+    fun selectMirror(mirror: FDroidMirror) {
+        Settings.fdroidMirror = mirror
+        selectedMirrorUrl = Settings.fdroidMirror.url
     }
 
     fun testAllMirrors() {
@@ -133,16 +114,16 @@ fun FDroidMirrorScreen(navController: NavController) {
                     val r = pingFDroidMirror(mirror.url)
                     withContext(Dispatchers.Main) {
                         if (r.latencyMs < 0) {
-                            latencyErrors[r.url] = true
+                            latencyErrors[mirror.url] = true
                         } else {
-                            latencyResults[r.url] = r.latencyMs
+                            latencyResults[mirror.url] = r.latencyMs
                         }
                     }
                 }
             }.awaitAll()
             val fastest = latencyResults.minByOrNull { it.value }
             if (fastest != null) {
-                selectMirror(fastest.key)
+                selectMirror(allMirrors.first { it.url == fastest.key })
             }
             isTesting = false
         }
@@ -231,7 +212,7 @@ fun FDroidMirrorScreen(navController: NavController) {
                             leadingContent = {
                                 RadioButton(
                                     selected = selectedMirrorUrl == mirror.url,
-                                    onClick = { selectMirror(mirror.url) },
+                                    onClick = { selectMirror(mirror) },
                                 )
                             },
                             trailingContent = {
@@ -243,7 +224,7 @@ fun FDroidMirrorScreen(navController: NavController) {
                             },
                             modifier = Modifier
                                 .clip(shape)
-                                .clickable { selectMirror(mirror.url) },
+                                .clickable { selectMirror(mirror) },
                             colors = ListItemDefaults.colors(
                                 containerColor = Color.Transparent,
                             ),
@@ -271,8 +252,8 @@ fun FDroidMirrorScreen(navController: NavController) {
             ),
         ) {
             Column {
-                parsedCustomMirrors.forEachIndexed { index, mirror ->
-                    val isLast = index == parsedCustomMirrors.lastIndex && !showAddForm
+                parsedCustomMirrors.entries.forEachIndexed { index, (encoded, mirror) ->
+                    val isLast = index == parsedCustomMirrors.size - 1 && !showAddForm
                     val shape = when {
                         index == 0 && isLast -> RoundedCornerShape(12.dp)
                         index == 0 -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
@@ -301,7 +282,7 @@ fun FDroidMirrorScreen(navController: NavController) {
                         leadingContent = {
                             RadioButton(
                                 selected = selectedMirrorUrl == mirror.url,
-                                onClick = { selectMirror(mirror.url) },
+                                onClick = { selectMirror(mirror) },
                             )
                         },
                         trailingContent = {
@@ -312,14 +293,11 @@ fun FDroidMirrorScreen(navController: NavController) {
                                     latencyErrors = latencyErrors,
                                 )
                                 IconButton(onClick = {
-                                    val encoded = "${mirror.name}|${mirror.url}"
                                     val newSet = customMirrors.toMutableSet()
                                     newSet.remove(encoded)
                                     customMirrors = newSet
                                     Settings.fdroidCustomMirrors = newSet
-                                    if (selectedMirrorUrl == mirror.url) {
-                                        selectMirror("https://f-droid.org/repo")
-                                    }
+                                    selectedMirrorUrl = Settings.fdroidMirror.url
                                 }) {
                                     Icon(
                                         imageVector = Icons.Outlined.Delete,
@@ -331,7 +309,7 @@ fun FDroidMirrorScreen(navController: NavController) {
                         },
                         modifier = Modifier
                             .clip(shape)
-                            .clickable { selectMirror(mirror.url) },
+                            .clickable { selectMirror(mirror) },
                         colors = ListItemDefaults.colors(
                             containerColor = Color.Transparent,
                         ),
